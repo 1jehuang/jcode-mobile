@@ -113,7 +113,7 @@
           "kind": "hit_tested",
           "tests": [
             "src/app/privacy.rs::tests::account_controls_work_without_ai_on_a_small_phone",
-            "src/app/account_coverage.rs::settings_new_clear_delete_guard_and_signout_controls_are_hit_tested"
+            "src/app/account_coverage.rs::settings_disclosures_guard_account_actions_and_keep_defaults"
           ],
           "note": "The offline delete guard is reachable both before and after permission. Back disarms the pending confirmation."
         },
@@ -1316,34 +1316,12 @@
     },
     {
       "controls": {
-        "outline_button:literal:opening-tab": 1
-      },
-      "coverage": [
-        {
-          "kind": "hit_tested",
-          "note": "A touch in Settings changes the opening-tab mode. The fixture verifies it over a foreground refresh and a new launch with a newer computer focus. Native lifecycle delivery remains a device check.",
-          "tests": [
-            "src/app/tab_handoff_tests.rs::phone_only_setting_is_hit_tested_and_newer_niri_cannot_override_it"
-          ]
-        }
-      ],
-      "coverage_scope": "partial",
-      "events": {
-        "on_click": 1
-      },
-      "handler": false,
-      "owner": "src/app/niri_layout.rs::impl:MobileApp::render_opening_tab",
-      "renderer": true
-    },
-    {
-      "controls": {
-        "debug_selector:literal:dictation-timing": 1,
         "outline_button:literal:dictation-mic": 1
       },
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "Settings taps switch Bluetooth mic from Auto to Off and back without starting capture. The reading fits compact and enlarged layouts and clears on sign-out.",
+          "note": "Settings > Devices toggles Bluetooth dictation from Off to Auto and back without starting capture. The control fits compact and enlarged layouts, timing data is absent from the screen and clears on sign-out.",
           "tests": [
             "src/app/voice_settings.rs::tests::dictation_mic_taps_are_reversible_and_timings_are_account_local"
           ]
@@ -1357,7 +1335,7 @@
         },
         {
           "kind": "platform_device_required",
-          "note": "Compare repeated Auto and Off readings on one iPhone with the same paired headset. Synthetic input does not establish the chosen hardware or its startup latency.",
+          "note": "Use a paired headset on a real iPhone to check microphone routing. No recording or hardware activation is exercised by the UI fixture.",
           "tests": []
         }
       ],
@@ -2282,30 +2260,87 @@
       "renderer": true
     },
     {
+      "renderer": true,
+      "handler": false,
+      "events": {
+        "on_click": 1
+      },
       "controls": {
-        "debug_selector:literal:back": 1,
-        "id:literal:back": 1,
-        "id:literal:settings": 1,
+        "id:literal:settings-identity": 1,
         "id:literal:sharing-withdrawal": 1,
-        "outline_button:literal:clear": 1,
-        "outline_button:literal:gesture-guide": 1,
-        "outline_button:literal:new": 1,
-        "outline_button:literal:private-firefox": 1,
         "outline_button:literal:sign-out": 1
       },
+      "owner": "src/app/settings.rs::impl:MobileApp::account_settings",
+      "coverage_scope": "partial",
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "Controls are scrolled into the phone viewport before raw input. New/clear/delete guard/sign-out behavior is asserted locally, not actual deletion execution. A local-chat Clear tap preserves the computer transcript and Settings route, and the machine label identifies its host.",
+          "note": "Tap account actions, Apple link, policy and optional diagnostics. Switching panels disarms the delete warning without performing any deletion.",
           "tests": [
-            "src/app/account_coverage.rs::settings_new_clear_delete_guard_and_signout_controls_are_hit_tested",
-            "src/app/status_coverage.rs::local_settings_clear_cannot_erase_a_computer_transcript",
-            "src/app/simulator_keyboard_tests.rs::simulator_keyboard_settings_narrow_save_preserves_draft"
+            "src/app/account_coverage.rs::settings_disclosures_guard_account_actions_and_keep_defaults",
+            "src/app/keyboard_bridge_coverage.rs::keyboard_bridge_apple_link_email_suggestion_and_next_preserve_draft",
+            "src/app/privacy.rs::tests::privacy_links_and_ai_permission_guard_the_actual_login",
+            "src/app/privacy.rs::tests::diagnostics_stop_even_when_the_settings_file_cannot_be_replaced"
+          ]
+        },
+        {
+          "kind": "platform_device_required",
+          "note": "Account deletion confirmation/service execution, persistent account removal and native account linking require isolated integration checks.",
+          "tests": []
+        }
+      ]
+    },
+    {
+      "renderer": true,
+      "handler": false,
+      "events": {},
+      "controls": {},
+      "owner": "src/app/settings.rs::impl:MobileApp::device_settings",
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "note": "Expand Devices before tapping each opt-in. No Bluetooth device, headset or live network is required.",
+          "tests": [
+            "src/app/voice_settings.rs::tests::dictation_mic_taps_are_reversible_and_timings_are_account_local",
+            "src/app/wearables.rs::tests::the_switch_is_off_until_tapped",
+            "src/app/ring_follow.rs::tests::the_switch_is_off_until_tapped"
+          ]
+        }
+      ]
+    },
+    {
+      "renderer": true,
+      "handler": false,
+      "events": {
+        "on_click": 3
+      },
+      "controls": {
+        "debug_selector:dynamic:id": 1,
+        "debug_selector:literal:back": 1,
+        "id:dynamic:id": 1,
+        "id:literal:back": 1,
+        "id:literal:settings": 1,
+        "outline_button:literal:private-firefox": 1
+      },
+      "owner": "src/app/settings.rs::impl:MobileApp::render_settings",
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "note": "All four sections are tappable. The fixture switches sections without changing preferences, opens and closes the gesture guide and reopens Cloud from a sleeping chat.",
+          "tests": [
+            "src/app/account_coverage.rs::settings_disclosures_guard_account_actions_and_keep_defaults",
+            "src/app/navigation_coverage.rs::settings_gesture_guide_matches_left_edge_drawer_zone",
+            "src/app/account_coverage.rs::original_cloud_button_keeps_execution_draft_and_reuses_machine_tab",
+            "src/app/simulator_keyboard_tests.rs::simulator_keyboard_settings_narrow_reset_preserves_draft"
           ]
         },
         {
           "kind": "hit_tested",
-          "tests": ["src/app/private_firefox.rs::tests::private_firefox_settings_tap_is_local_and_guards_recording"],
+          "tests": [
+            "src/app/private_firefox.rs::tests::private_firefox_settings_tap_is_local_and_guards_recording"
+          ],
           "note": "Expose the iOS control in a synthetic Settings window and hit-test at 390 and 320 points including larger text and reduced motion. The offline boundary and recording guard preserve the draft and prevent a native launch."
         },
         {
@@ -2314,30 +2349,13 @@
           "note": "On a paired iPhone verify camera permission and QR scan, Secure Enclave enrollment, TLS pinning, every biometric gate, shielding on interruptions and separate manual submission with a dummy vault."
         },
         {
-          "kind": "platform_device_required",
-          "note": "Account deletion confirmation/service execution, persistent account removal and native account linking require isolated integration checks.",
-          "tests": []
-        },
-        {
           "kind": "state_model_mocked",
-          "note": "Settled Settings fixtures assert New/Clear/Link/Sign-out/Delete action bounds remain inside320/390-point phone widths. This distinguishes a moving seeded push transition from persistent overflow, not text/pixel or every content branch acceptance.",
+          "note": "Settled phone layouts check the section hit targets and account controls at 320 and 390 points, not native voice control.",
           "tests": [
             "src/app/status_coverage.rs::settings_actions_stay_inside_narrow_phone_width"
           ]
-        },
-        {
-          "kind": "gap",
-          "tests": [],
-          "note": "Opening and dismissing the gesture guide is not asserted by the existing settings flows."
         }
-      ],
-      "coverage_scope": "partial",
-      "events": {
-        "on_click": 6
-      },
-      "handler": false,
-      "owner": "src/app.rs::impl:MobileApp::render_settings",
-      "renderer": true
+      ]
     },
     {
       "controls": {
@@ -2415,7 +2433,8 @@
         "id:dynamic:key": 1,
         "id:literal:tm-dismiss": 1,
         "id:tuple:literal:tm-actions": 1,
-        "row:dynamic:key": 1,
+        "row:dynamic:key": 2,
+        "row:literal:tm-clear-cancel": 1,
         "row:literal:tm-close": 1,
         "row:literal:tm-copy": 1,
         "row:literal:tm-map": 1,
@@ -2447,11 +2466,19 @@
           "tests": [
             "src/app/overlay_coverage.rs::both_hold_menus_open_workspace_map_without_switching_or_losing_a_draft"
           ]
+        },
+        {
+          "kind": "hit_tested",
+          "note": "Clear is offered only on an active, connected, nonempty idle Cloud conversation. Replacing a session or dismissing the menu invalidates confirmation. This offline test never contacts a server.",
+          "tests": [
+            "src/app/account_coverage.rs::clear_requires_a_second_tap_on_the_same_idle_cloud_tab",
+            "src/app/status_coverage.rs::local_settings_clear_cannot_erase_a_computer_transcript"
+          ]
         }
       ],
       "coverage_scope": "partial",
       "events": {
-        "on_click": 8
+        "on_click": 10
       },
       "handler": false,
       "owner": "src/app.rs::impl:MobileApp::render_tab_menu",
@@ -2508,7 +2535,7 @@
           "tests": [
             "src/app/interaction_fuzz.rs::raw_touch_onboarding_outside_taps_release_focus",
             "src/app/navigation_coverage.rs::directory_sheet_hit_test_invalid_same_valid_and_dismiss",
-            "src/app/account_coverage.rs::settings_new_clear_delete_guard_and_signout_controls_are_hit_tested"
+            "src/app/account_coverage.rs::settings_disclosures_guard_account_actions_and_keep_defaults"
           ]
         },
         {
@@ -2595,7 +2622,7 @@
           "kind": "hit_tested",
           "note": "Shared outline-button IDs/selector plumbing is exercised indirectly by rendered settings controls. This does not prove every caller or disabled variant.",
           "tests": [
-            "src/app/account_coverage.rs::settings_new_clear_delete_guard_and_signout_controls_are_hit_tested"
+            "src/app/account_coverage.rs::settings_disclosures_guard_account_actions_and_keep_defaults"
           ]
         }
       ],
@@ -3019,7 +3046,7 @@
       "coverage": [
         {
           "kind": "hit_tested",
-          "note": "Offline GPUI taps Open original cloud machine from a sleeping execution twice, verifies reuse of the existing machine tab, and checks each unsent draft stays on its own tab. It does not start a live VM.",
+          "note": "Offline GPUI taps Cloud machine then Open original machine from a sleeping execution twice, verifies reuse of the existing machine tab, and checks each unsent draft stays on its own tab. It does not start a live VM.",
           "tests": ["src/app/account_coverage.rs::original_cloud_button_keeps_execution_draft_and_reuses_machine_tab"]
         },
         {
@@ -5503,25 +5530,35 @@
       "renderer": true
     },
     {
-      "owner": "src/app/default_dir.rs::impl:MobileApp::render_default_dir",
-      "renderer": true,
+      "renderer": false,
       "handler": false,
-      "events": { "on_click": 3 },
-      "controls": {
-        "debug_selector:dynamic:id": 1,
-        "debug_selector:literal:default-dir-input": 1,
-        "id:dynamic:id": 1,
-        "id:literal:default-dir-input": 1
+      "events": {
+        "on_click": 1
       },
-      "coverage": [{
-        "kind": "hit_tested",
-        "tests": [
-          "src/app/default_dir.rs::tests::settings_controls_set_use_current_and_reset",
-          "src/app/default_dir.rs::tests::new_sessions_use_default_but_explicit_resume_and_fork_do_not",
-          "src/app/default_dir.rs::tests::invalid_or_empty_input_clears_rather_than_storing_garbage"
-        ],
-        "note": "Use current, Reset and Save are raw-touch tapped on a settled Settings screen, with visibility toggling verified after each. Precedence of explicit, resume and fork over the default, and rejection of relative paths, are asserted directly. prefs.json persistence is covered by jcode-mobile-core prefs tests. Physical iPhone keyboard Done submission is not exercised headlessly."
-      }]
+      "controls": {
+        "outline_button:literal:settings-use-defaults": 1
+      },
+      "owner": "src/app/default_dir.rs::impl:MobileApp::saved_defaults",
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "hit_tested",
+          "note": "On a narrow phone with larger text, reset old folder and phone-only choices without changing a draft, other device preferences or the active tab. No reset is shown for a fresh installation.",
+          "tests": [
+            "src/app/simulator_keyboard_tests.rs::simulator_keyboard_settings_narrow_reset_preserves_draft",
+            "src/app/account_coverage.rs::settings_disclosures_guard_account_actions_and_keep_defaults"
+          ]
+        },
+        {
+          "kind": "state_model_mocked",
+          "note": "Saved choices survive foreground refresh, cold start and failed writes. Explicit folders, resume and fork take precedence.",
+          "tests": [
+            "src/app/default_dir.rs::tests::legacy_folder_or_phone_only_survives_settings_until_reset",
+            "src/app/default_dir.rs::tests::new_sessions_use_default_but_explicit_resume_and_fork_do_not",
+            "src/app/tab_handoff_tests.rs::saved_phone_only_blocks_newer_focus_on_resume_and_cold_start"
+          ]
+        }
+      ]
     },
     {
       "controls": {
@@ -6287,8 +6324,8 @@
   "schema_version": 1,
   "scope": "Production Rust module graph under src, both target branches. Counts are static syntax sites per owner, not runtime controls. Evidence is partial and gaps/platform requirements are explicit. Named test existence is checked separately from execution success.",
   "snapshot": {
-    "control_site_count": 429,
-    "event_site_count": 229,
-    "owner_count": 228
+    "control_site_count": 431,
+    "event_site_count": 228,
+    "owner_count": 233
   }
 }

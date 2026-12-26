@@ -68,7 +68,8 @@ Tap a mark to switch tabs, or swipe across the chat away from the left edge to m
 
 - **New phone tab:** Tap **+** at the top right of chat or the map. The new tab opens immediately to the right of the active tab in the same workspace, without opening a window on your computer. You can also pull left past the last tab in a phone row and release when the **+** fills in. A linked computer's row stops at its last tab.
 - **New session on the same laptop:** Long-press a tab or chat message from a supported live laptop session. Choose a new session in that repo or in the laptop's home directory, or fork the session. If the menu offers a Cloud alternative instead, it asks for confirmation before using Cloud.
-- **Settings:** Open the sessions drawer and tap the account row with the gear at the bottom.
+- **Clear a Cloud conversation:** Hold its active tab and choose **Clear conversation**, then confirm. This is available when the chat is connected, idle and not empty. Closing a tab does not clear it.
+- **Settings:** Tap the account row at the bottom of the sessions drawer. Expand **Account & privacy**, **Devices**, **Cloud machine** or **Gesture guide**. Opening a section alone never changes a preference.
 
 ### When chat stops updating
 
@@ -111,7 +112,9 @@ With the keyboard closed, the right side shows the model and authentication meth
 
 **Synced** means the conversation is saved but that session isn't accepting messages on the computer. Other sessions on the same computer can still be live. **Sends to Cloud** tells you where the next message will go, even while the keyboard is open. Opening a conversation never transfers it.
 
-**Settings → Opening tab** defaults to **Latest focus**. When you open or return to the app, it keeps your last available phone tab unless you focused a Jcode window more recently on a linked Niri desktop. Switching away and back to the same window counts. New messages, window moves and routine sync updates do not. Choose **Last on phone** to ignore laptop focus changes. A draft, recording, pending send or tab you select while the list loads takes priority.
+When you return to the app, it keeps your last available phone tab unless you focused a Jcode window more recently on a linked Niri desktop. Switching away and back to the same window counts. New messages, window moves and routine sync updates do not. A draft, recording, pending send or tab you select while the list loads takes priority.
+
+New Cloud chats use the server's home folder unless you pick a destination. A folder or **Last on phone** choice saved in an earlier version still applies. To clear both saved choices, tap **Settings → Account & privacy → Use defaults**. [How saved choices work](docs/DEFAULT_DIRECTORY.md).
 
 When your computer confirms a session has closed, the phone removes its tab without deleting the conversation. Sleep, an expired heartbeat and connection loss do not count as closes. **Close tab** on the phone dismisses the tab here, not on the computer. Reopen it from the sessions drawer or focus it again on the computer to bring it back.
 

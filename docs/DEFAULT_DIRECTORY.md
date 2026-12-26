@@ -9,7 +9,7 @@ The app still honors a saved folder on its original workspace, and a saved
 **Last on phone** preference still keeps a newer computer focus from taking
 over. Settings no longer offers a folder editor or an opening tab picker.
 
-Expand **Account** in Settings to see any saved choices. **Use defaults**
+Expand **Account & privacy** in Settings to see any saved choices. **Use defaults**
 clears both the folder (including its workspace) and the opening tab preference.
 Newer computer focus can then take precedence again. This does not switch the
 current tab, discard a draft or reset other preferences. If neither choice was
