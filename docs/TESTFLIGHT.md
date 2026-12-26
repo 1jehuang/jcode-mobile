@@ -6,10 +6,11 @@ tester access. Check App Store Connect for current availability and expiration.
 
 ## Build 1798247761, New tab destinations, Private Firefox and serverless voice, December 26, 2026 (UTC)
 
-- **Signed for internal testing.**
+- **Internal only.** At 01:30:35 UTC App Store Connect showed iOS 1.0 build `9081e301-a6be-443c-a51d-50201202a84e` as `VALID`, unexpired and `IN_BETA_TESTING` internally. One internal group and no external groups. External state `READY_FOR_BETA_SUBMISSION`, automatic notification enabled. Upload `COMPLETE`.
 - Signed Mobile `22b83de525253145832eea229fb75f6313aa237e`. Jcode `d73b0dc339db51221c2b007633bcce63cbc05f6b`. JcodeTestFlightOrdinal `125`. IPA SHA-256 `a71f7e3a1ebd6907cbf71d9f6b95e8c9a840acb58e472ef5a173d87468cf7edc`. Source SHA-256 `419b64a80d8e0dde81cfcd2f2014dbf7b188bcaff538619b2b8a0936ec934559`.
 - Fresh managed arm64 build from archived main. Verified the app, bridge and both extensions. All 1,670 hosted workspace tests passed, 25 ignored. Clippy passed with warnings. Both offline Swift test programs passed. No physical iPhone test.
 - Replaces unuploaded candidate 1798244982, which predated the new turn timestamps and serverless voice delivery. A matching turn commit advances the queued card to sending without overwriting the editor.
+- Replayed three full-phone Linux GPUI comparisons against #124: new tab with account and destinations, selecting Laptop home without a published folder, and the underlined review link. The managed host staged the exact reviewed bundle, SHA-256 `5a8f6dca7fc67591aa8d97a6893fa8e70f74474f6030dea7de9f2edeef1fbd7d`.
 
 ## Build 1798231787, Sync tabs with my computer, December 25, 2026 (UTC)
 
