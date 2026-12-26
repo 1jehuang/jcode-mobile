@@ -1,0 +1,16 @@
+[
+  {
+    "text": "New Cloud chats show OAuth or API key before your first message. The label stays visible when the same model refreshes.",
+    "scenes": [
+      "auth-oauth",
+      "auth-api-key"
+    ]
+  },
+  {
+    "text": "You won’t see “Auth unknown” while a chat connects or when a computer hasn’t reported its sign-in method.",
+    "scenes": [
+      "auth-pending",
+      "auth-unreported"
+    ]
+  }
+]

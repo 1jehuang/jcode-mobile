@@ -4,6 +4,22 @@ Entries are chronological within each build. **Internal only** records the initi
 availability. A later **External release** in the same entry supersedes it for
 tester access. Check App Store Connect for current availability and expiration.
 
+## Build 1798309585, Sign-in methods on new chats, December 26, 2026 (UTC)
+
+- **Internal only.** At 20:13:15 UTC App Store Connect showed iOS 1.0 build `b7005909-06b2-4ad5-aae7-9fbf77d0e61b` as `VALID`, unexpired, `IN_BETA_TESTING` internally and `READY_FOR_BETA_SUBMISSION` externally. One internal group, no external groups. All three upload parts accepted, upload `COMPLETE`.
+- Signed Mobile `92e6a5a1e9ffa10437e91abdc8df780a8376d9dc`. Jcode `61be65c94b9a295ecad9054ddd867b22e5d16a1a`. JcodeTestFlightOrdinal `140`. IPA SHA-256 `5e605b3e9605a0bbb0b194238f1dc6c8e80f7cbebfa83d039e2762cdb26abd9a`. Source SHA-256 `1b369f4a7c5385bdf7e9dc5231325d25e0ff55f9317f29e95b72ae838bf553d3`.
+- Verified all four signed arm64 binaries and the source digest. Hosted JustRust workspace: 1,752 tests passed plus seven child runs, 26 ignored. Hosted Clippy passed with warnings. Includes the signed #139 iOS handback correction.
+- Tested the Mobile SDK with the actual gateway and synthetic vault metadata. Fresh chats reported OAuth or API key before any message and kept the method on idle refresh. No inference, account labels or cost estimates. No physical phone test.
+- At 20:13 UTC the managed review queue reported eleven builds waiting for TestFlight review capacity with all six recent slots occupied. Staged the two coverage notes at upload while the new #139 and #140 preview binaries transferred.
+- At 20:15:08 UTC the watcher announced this build internally in Discord message `1586477487267905619` with the notes only. At 20:58 UTC Apple still showed `READY_FOR_BETA_SUBMISSION` with no external groups.
+- Reviewed and replayed four full-phone Linux GPUI comparisons against signed #139: OAuth and API key after an idle refresh, a pending connection and a computer reporting no method. All eight frames matched the reviewed captures pixel for pixel. Only the footer differed between builds. Reviewed bundle SHA-256 `85c6297ca1cd7e4d0b529e6758604b1eae209c232ecdf38281ee6ffea4c4e318`.
+- At 21:05:55 UTC verified the watcher updated the same message with four comparisons. The receipt, live text and captions matched, and all four downloaded PNGs matched the reviewed files byte for byte. No public join link.
+
+## Build 1798309269, Send voice messages after switching chats, December 26, 2026 (UTC)
+
+- **Internal only.** At 19:51:15 UTC App Store Connect showed iOS 1.0 build `18f12d0a-82cf-4c1d-90d3-b3ec75ba5a55` as `VALID`, unexpired, `IN_BETA_TESTING` internally and `READY_FOR_BETA_SUBMISSION` externally. One internal group, no external groups. Automatic notification enabled. All three upload parts accepted, upload `COMPLETE`.
+- Signed Mobile `a39040491c63357a7c01a0c4f771bf2de20ad49c`. Jcode `61be65c94b9a295ecad9054ddd867b22e5d16a1a`. JcodeTestFlightOrdinal `139`. IPA SHA-256 `4da38c9f51549fdfdec4e996b3f446f21531d6ff0ed07fff7c6961644279c1f6`. Source SHA-256 `ad6b07c0c12a49eb2e37e0b2854fdeb7c53b266940f470cdb23705ce550f6c91`.
+
 ## Build 1798307858, Live serverless tool calls, December 26, 2026 (UTC)
 
 - **Internal only.** At 18:56:23 UTC App Store Connect showed iOS 1.0 build `9393433f-f952-4fae-af96-b5fca2d09e91` as `VALID`, unexpired, `IN_BETA_TESTING` internally and `READY_FOR_BETA_SUBMISSION` externally. One internal group, no external groups. Automatic notification enabled. All three parts accepted, upload `COMPLETE`.

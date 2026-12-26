@@ -1,0 +1,13 @@
+{
+  "before": "build-1798309269",
+  "after": "build-1798309585",
+  "title": "When no method is reported",
+  "caption": "If a computer does not report the sign-in method, the footer shows just the known details.",
+  "alt_before": "A chat on Laptop shows GPT-5.1, OpenAI and Auth unknown below the composer.",
+  "alt_after": "The same chat shows GPT-5.1 and OpenAI without an authentication label.",
+  "fixture": "route-unknown",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 0, 780, 1688],
+  "focus": [392, 1570, 376, 52]
+}

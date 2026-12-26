@@ -1,0 +1,13 @@
+{
+  "before": "build-1798309269",
+  "after": "build-1798309585",
+  "title": "OAuth in a new chat",
+  "caption": "The footer keeps showing OAuth when the same model refreshes before your first message.",
+  "alt_before": "A new Cloud VM chat shows GPT-5.1, OpenAI and Auth unknown below the empty composer.",
+  "alt_after": "The same new chat shows GPT-5.1, OpenAI and OAuth below the empty composer.",
+  "fixture": "auth-oauth",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 0, 780, 1688],
+  "focus": [392, 1570, 376, 52]
+}

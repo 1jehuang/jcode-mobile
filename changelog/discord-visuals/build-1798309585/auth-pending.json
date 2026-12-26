@@ -1,0 +1,13 @@
+{
+  "before": "build-1798309269",
+  "after": "build-1798309585",
+  "title": "While a new chat connects",
+  "caption": "The footer waits for a sign-in method instead of showing a placeholder.",
+  "alt_before": "As Cloud connects, Auth unknown appears next to Choose model.",
+  "alt_after": "As Cloud connects, Choose model appears without an authentication label.",
+  "fixture": "new-tab-places",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 0, 780, 1688],
+  "focus": [392, 1570, 376, 52]
+}

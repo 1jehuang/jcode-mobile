@@ -1,0 +1,13 @@
+{
+  "before": "build-1798309269",
+  "after": "build-1798309585",
+  "title": "API key in a new chat",
+  "caption": "If the model uses an API key, the footer keeps that label through the refresh.",
+  "alt_before": "A new Cloud VM chat shows GPT-5.1, OpenAI and Auth unknown below the empty composer.",
+  "alt_after": "The same new chat shows GPT-5.1, OpenAI and API key below the empty composer.",
+  "fixture": "auth-api-key",
+  "appearance": "dark",
+  "draft": "",
+  "crop": [0, 0, 780, 1688],
+  "focus": [392, 1570, 376, 52]
+}
