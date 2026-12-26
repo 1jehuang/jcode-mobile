@@ -252,18 +252,20 @@ mod android_logging {
 }
 
 fn run_with_application(make_application: impl FnOnce() -> (gpui::Application, platform::PanInput)) {
-    // The desktop notification demo is offline even before MobileApp::new:
+    // Desktop fixtures must be offline even before MobileApp::new:
     // diagnostics and the pending-crash uploader can read saved credentials.
-    let notification_demo = !cfg!(any(target_os = "ios", target_os = "android"))
+    let offline_demo = !cfg!(any(target_os = "ios", target_os = "android"))
+        && std::env::var_os("JCODE_MOBILE_DEMO").is_some();
+    let notification_demo = offline_demo
         && std::env::var("JCODE_MOBILE_DEMO").as_deref() == Ok("notifications");
     let _ = jcode_mobile_core::timing::process_start();
     // Open the opt-in local sink before input arrives, not on the first scroll.
     let _ = perf::start();
-    if !notification_demo && std::env::var_os("JCODE_VOICE_DEMO").is_some() {
+    if !offline_demo && std::env::var_os("JCODE_VOICE_DEMO").is_some() {
         voice_demo::run();
         return;
     }
-    if !notification_demo {
+    if !offline_demo {
         // Don't let an offline demo panic replace a report uploaded on a later launch.
         let crash_path = jcode_mobile_core::crash::default_path();
         jcode_mobile_core::crash::install_hook(crash_path.clone());

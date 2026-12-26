@@ -57,6 +57,7 @@ impl MobileApp {
             .update(cx, |input, cx| input.set_text("", cx));
         self.git_info = Default::default();
         self.cloud_machine = Default::default();
+        self.github = Default::default();
         self.cancel_voice(cx);
         #[cfg(any(target_os = "ios", all(test, target_os = "linux")))]
         {

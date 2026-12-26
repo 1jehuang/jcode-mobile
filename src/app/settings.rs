@@ -7,6 +7,7 @@ pub(super) enum Section {
     Devices,
     Cloud,
     Gestures,
+    GitHub,
 }
 
 impl MobileApp {
@@ -18,6 +19,9 @@ impl MobileApp {
             && self.pending_account.is_none()
         {
             self.delete_step = 0;
+        }
+        if section == Some(Section::GitHub) {
+            self.load_github_settings();
         }
         self.settings_section = section;
     }
@@ -127,6 +131,7 @@ impl MobileApp {
             (Section::Devices, "settings-devices", "Devices"),
             (Section::Cloud, "settings-cloud", "Cloud machine"),
             (Section::Gestures, "gesture-guide", "Gesture guide"),
+            (Section::GitHub, "settings-github", "GitHub"),
         ] {
             let expanded = self.settings_section == Some(section);
             let action = if expanded { "Collapse" } else { "Show" };
@@ -170,6 +175,7 @@ impl MobileApp {
                     Section::Devices => self.device_settings(t, cx),
                     Section::Cloud => self.render_cloud_machine(t, cx),
                     Section::Gestures => gesture_map(t).into_any_element(),
+                    Section::GitHub => self.render_github_settings(t, cx),
                 };
                 list = list.child(div().flex_none().pb(px(16.)).child(content));
             }

@@ -47,6 +47,7 @@ mod connection_feedback;
 mod coverage_inventory;
 mod default_dir;
 mod git_info;
+mod github_settings;
 #[cfg(test)]
 mod haptic_tests;
 #[cfg(test)]
@@ -201,6 +202,7 @@ pub struct MobileApp {
     voice: voice::VoiceState,
     git_info: git_info::GitState,
     cloud_machine: cloud_machine::MachineState,
+    github: github_settings::State,
     /// Desktop preview's simulated software keyboard state.
     sim_kb: crate::sim_keyboard::SimKeyboard,
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -484,6 +486,7 @@ impl MobileApp {
             voice: voice::VoiceState::default(),
             git_info: git_info::GitState::default(),
             cloud_machine: cloud_machine::MachineState::default(),
+            github: Default::default(),
             active_tab: 0,
             next_tab: 1,
             parked: Vec::new(),

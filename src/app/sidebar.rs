@@ -551,6 +551,10 @@ impl MobileApp {
                 crate::haptics::play(crate::haptics::Haptic::Light);
                 this.cancel_voice(cx);
                 this.screen = Screen::Settings;
+                #[cfg(not(any(target_os = "ios", target_os = "android")))]
+                if this.offline && let Ok(demo) = std::env::var("JCODE_MOBILE_DEMO") {
+                    this.seed_github_preview(&demo);
+                }
                 this.close_drawer(cx);
             }))
             .child(
