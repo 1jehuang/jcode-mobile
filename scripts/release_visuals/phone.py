@@ -30,6 +30,8 @@ DEVICES = {'six-tabs': (375, 812), 'connected-draft': (390, 844),
            **dict.fromkeys((*PUBLIC_REVIEW, *PUBLIC_CONTINUITY, *PUBLIC_NEW_TAB), (390, 844)),
            'library-paused-large': (320, 568)}
 MEDIA = ('media-draft', 'media-loading', 'media-submitted', 'media-login', 'media-models')
+AUTH = {'auth-oauth': 'oauth', 'auth-api-key': 'api_key'}
+SIMULATORS = ('connected-draft', 'refresh-photo', *MEDIA, *AUTH)
 PRIVACY = ('privacy-sign-in', 'privacy-permission', 'privacy-settings')
 # Physical pixels on the 390pt phone. Account is near the bottom of its
 # row, just below the old Guide button. All five taps are inert on #127.
@@ -76,7 +78,7 @@ INTERNAL_DEVICES = dict.fromkeys((
     'doom-backlog-menu', 'doom-backlog', 'doom-send',
     'doom-ready', 'doom-working', 'doom-live', 'doom-resume', 'doom-advance',
     'execution-mixed', 'execution-device', 'execution-idle', 'execution-empty', 'execution-parked',
-    'route-cost', 'route-price-tap', 'route-oauth', 'route-unknown', 'route-live',
+    'route-cost', 'route-price-tap', 'route-oauth', 'route-unknown', 'route-live', *AUTH,
     'turn-working', 'turn-bash', 'turn-undated',
     'route-running', 'route-unpriced', 'route-partial',
     'new-tab-ranked', 'new-tab-inline', 'new-tab-expanded', 'new-tab-saved', 'new-tab-saved-chats',
@@ -167,7 +169,7 @@ def sandbox(scene, binary, fixture):
         # Bubblewrap consumes stdin into a read-only file beside /preview.
         # No file is ever placed in the shared hosted artifact directory.
         args.extend(['--ro-bind-data', '0', '/Info.plist'])
-    if action in ('connected-draft', 'refresh-photo', *MEDIA):
+    if action in SIMULATORS:
         if fixture is None:
             raise ValueError('Missing verified simulator')
         args.extend(['--ro-bind', str(fixture), '/fixture'])
@@ -480,7 +482,7 @@ def _inside(action, video=None, *coordinates):
         chat = continuity.start(PUBLIC_CONTINUITY.get(action, action), _profile, library=action in PUBLIC_CONTINUITY,
                                 tool_source=source if action in TOOL_CHATS else None)
         ready = chat.ready
-    elif action in INTERNAL_DEVICES:
+    elif action in INTERNAL_DEVICES and action not in AUTH:
         import runpy
         internal = runpy.run_path('/internal.py')
         ready = internal['start'](action, _profile)
@@ -488,12 +490,14 @@ def _inside(action, video=None, *coordinates):
         # The historical TABS hook checks for a profile, even for blank tabs.
         # Empty key, unserved loopback, no requests to an actual service.
         _profile({'api_key': '', 'name': 'Offline preview', 'api_base': 'http://127.0.0.1:9'})
-    if action in ('connected-draft', 'refresh-photo', *MEDIA):
-        # Stock simulator or an isolated History / pending photo variant.
+    if action in SIMULATORS:
+        # Only the private simulator receives the synthetic method. The app
+        # learns it over the wire, never through its environment or profile.
+        env = dict(os.environ, MOBILE_PREVIEW_METHOD=AUTH[action]) if action in AUTH else None
         # A short exchange keeps the empty-chat dev version out of the clip.
         history_size = '2' if video == 'send-photo' else '0'
         fixture = subprocess.Popen(['/fixture', '--history-size', history_size, '--duration-secs', '30',
-                                    '--log', '/tmp/stages'], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                                    '--log', '/tmp/stages'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
         account = json.loads(fixture.stdout.readline())['account']
         if not (re.fullmatch(r'http://127\.0\.0\.1:[0-9]+', account['api_base']) and
                 account['email'].endswith('@example.invalid')):
@@ -502,7 +506,10 @@ def _inside(action, video=None, *coordinates):
     app = launch(w, h)
     if ready is not None and not ready.wait(timeout=8):
         raise RuntimeError('Synthetic chat did not load')
-    if action in ('connected-draft', *MEDIA):
+    if action in AUTH:
+        for stage in ('api_create', 'api_runtime', 'api_history', 'auth_poll'):
+            _wait_stage(fixture, stage)
+    elif action in ('connected-draft', *MEDIA):
         _wait_stage(fixture, 'api_history')
     elif action == 'refresh-photo':
         _wait_stage(fixture, 'photo_initial')

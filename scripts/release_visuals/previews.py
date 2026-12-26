@@ -69,6 +69,27 @@ MEDIA_INPUTS = {
     '"routes":[]': '"routes":[{"model":"gpt-5.2", "provider":"OpenAI", "api_method":"serverless:openai", "available":true, "detail":""}]',
 }
 MEDIA_PREFIX = MEDIA_FIXTURE + '-' + hashlib.sha256(json.dumps(MEDIA_INPUTS).encode()).hexdigest()[:16] + '-'
+# A fresh Cloud VM chat. Validation identifies the serverless runtime. A
+# separate ModelInfo push names the provider, so the passive mobile_session
+# read can report the same route without repeating its selected method.
+AUTH_FIXTURE = 'mobile_auth_fixture'
+AUTH_INPUTS = {
+    '"sessions":[info("fixture-resume")]': '"sessions":[]',
+    '"working_dir":"/fixture"': '"working_dir":"/projects/trails"',
+    '"fixture-model"': '"gpt-5.1"',
+    '"routes":[]': '"routes":[],"auth_method":std::env::var("MOBILE_PREVIEW_METHOD").unwrap()',
+    '(None, runtime_info(&sid)),': '''(None, runtime_info(&sid)),
+                            (None, json!({"ev":"model_info", "session_id":sid,
+                                "provider":"openai", "model":"gpt-5.1", "auth_method":runtime_info(&sid)["auth_method"]})),''',
+    '                "get_history" => {': '''                "runtime_command" if req["command"] == "info"
+                    && req["args"] == json!(["mobile_session"]) && self.attached.get(&channel) == Some(&sid) => {
+                    self.state.stage("auth_poll");
+                    json!({"ev":"runtime_command_result", "session_id":sid, "command":"info", "message":"",
+                        "data":{"mobile_session":true, "session_id":sid, "provider":"openai", "model":"gpt-5.1"}})
+                }
+                "get_history" => {''',
+}
+AUTH_PREFIX = AUTH_FIXTURE + '-' + hashlib.sha256(json.dumps(AUTH_INPUTS).encode()).hexdigest()[:16] + '-'
 # The production app cannot select another gateway. Only this disposable
 # Linux debug example links the pinned source's test-only loopback installer.
 # Run the same application entry point. No SDK, state or UI patches.
@@ -255,17 +276,18 @@ def _photo_example(mobile):
     (examples / (PHOTO_FIXTURE + '.rs')).write_text(variant)
 
 
-def _media_example(mobile):
+def _simulator_example(mobile, example):
+    inputs = {MEDIA_FIXTURE: MEDIA_INPUTS, AUTH_FIXTURE: AUTH_INPUTS}[example]
     examples = mobile / 'crates/jcode-mobile-core/examples'
     variant = (examples / (FIXTURE + '.rs')).read_text()
-    if '"send_message" =>' in variant:
-        raise ValueError('Unexpected latency simulator. Review its message handling separately')
-    for marker, replacement in MEDIA_INPUTS.items():
+    if '"send_message" =>' in variant or (example == AUTH_FIXTURE and '"runtime_command"' in variant):
+        raise ValueError('Unexpected latency simulator. Review its request handling separately')
+    for marker, replacement in inputs.items():
         # The model appears in runtime info, the model list and its selection.
         if variant.count(marker) != (3 if marker == '"fixture-model"' else 1):
-            raise ValueError('Unexpected latency simulator. Review its photo fixture inputs separately')
+            raise ValueError(f'Unexpected latency simulator. Review {example} inputs separately')
         variant = variant.replace(marker, replacement)
-    (examples / (MEDIA_FIXTURE + '.rs')).write_text(variant)
+    (examples / (example + '.rs')).write_text(variant)
 
 
 def _continuity_example(mobile):
@@ -288,6 +310,8 @@ def prepare(artifacts, jcode, versions, pins):
             source, example = version.removeprefix(PHOTO_PREFIX), PHOTO_FIXTURE
         elif version.startswith(MEDIA_PREFIX):
             source, example = version.removeprefix(MEDIA_PREFIX), MEDIA_FIXTURE
+        elif version.startswith(AUTH_PREFIX):
+            source, example = version.removeprefix(AUTH_PREFIX), AUTH_FIXTURE
         elif version.startswith(CONTINUITY_PREFIX):
             source, example = version.removeprefix(CONTINUITY_PREFIX), CONTINUITY_FIXTURE
         pin = _linux_pin(pins[source])
@@ -316,7 +340,7 @@ def prepare(artifacts, jcode, versions, pins):
                 if example == PHOTO_FIXTURE:
                     _photo_example(mobile)
                 else:
-                    _media_example(mobile)
+                    _simulator_example(mobile, example)
                 builds = {'examples/' + example: ['-p', 'jcode-mobile-core', '--example', example]}
             elif version == FIXTURE_SOURCE:
                 builds['examples/' + FIXTURE] = ['-p', 'jcode-mobile-core', '--example', FIXTURE]

@@ -89,7 +89,8 @@ class InternalTests(unittest.TestCase):
                     self.assertNotIn('/fixtures/public_sync.py', args)
                     self.assertNotIn('JCODE_MOBILE_SEND', env)
                     self.assertNotIn('JCODE_MOBILE_USE_CLI_ACCOUNT', env)
-                    self.assertEqual('/simulator' in args, fixture in ('refresh-photo', *phone.MEDIA))
+                    self.assertEqual('/simulator' in args, fixture in ('refresh-photo', *phone.MEDIA, *phone.AUTH))
+                    self.assertNotIn('MOBILE_PREVIEW_METHOD', env)
                     self.assertEqual('/Info.plist' in args, fixture == 'version-label')
         with self.assertRaisesRegex(RuntimeError, 'namespace'):
             internal.start('refresh-photo', self.fail)
@@ -1214,37 +1215,70 @@ class InternalTests(unittest.TestCase):
                     images=[['image/png', base64.b64encode(data).decode('ascii')]],
                     login_failure=action in ('media-login', 'media-models')))
 
-    def test_media_simulator_is_a_private_variant_of_the_baseline_only(self):
+    def test_auth_preview_waits_for_the_empty_chat_and_passive_read_without_sending(self):
+        account = dict(api_base='http://127.0.0.1:9876', email='preview@example.invalid')
+        for action, method in [('auth-oauth', 'oauth'), ('auth-api-key', 'api_key')]:
+            with (self.subTest(action=action), patch.object(phone, 'start_display'), patch.object(phone.time, 'sleep'),
+                  patch.object(phone, '_xdotool', self.fail), patch.object(phone, '_profile') as profile,
+                  patch.object(phone, 'launch') as launch, patch.object(phone.subprocess, 'Popen') as start,
+                  patch.object(phone, '_wait_stage') as wait, patch('PIL.ImageGrab.grab') as grab,
+                  patch.dict(phone.os.environ, DISPLAY=':private', JCODE_MOBILE_SIZE='390x844', clear=True)):
+                start.return_value.stdout.readline.return_value = json.dumps(dict(account=account))
+                launch.return_value.poll.return_value = None
+                grab.return_value.convert.return_value.getextrema.return_value = (0, 255)
+                phone._inside(action)
+                profile.assert_called_once_with(account)
+                self.assertEqual(start.call_args.args[0][:3], ['/fixture', '--history-size', '0'])
+                self.assertEqual(start.call_args.kwargs['env']['MOBILE_PREVIEW_METHOD'], method)
+                self.assertNotIn('MOBILE_PREVIEW_METHOD', phone.os.environ)
+                self.assertEqual([call.args[1] for call in wait.call_args_list],
+                                 ['api_create', 'api_runtime', 'api_history', 'auth_poll'])
+
+    def test_media_and_auth_simulators_are_private_variants_of_the_baseline_only(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         examples = root / 'crates/jcode-mobile-core/examples'
         examples.mkdir(parents=True)
         stock = examples / (previews.FIXTURE + '.rs')
         stock.write_text('unexpected simulator')
-        with self.assertRaisesRegex(ValueError, 'simulator'):
-            previews._media_example(root)
+        for example in (previews.MEDIA_FIXTURE, previews.AUTH_FIXTURE):
+            with self.assertRaisesRegex(ValueError, 'simulator'):
+                previews._simulator_example(root, example)
         original = (previews.ROOT / 'crates/jcode-mobile-core/examples' / stock.name).read_text()
         stock.write_text(original)
-        previews._media_example(root)
+        for example in (previews.MEDIA_FIXTURE, previews.AUTH_FIXTURE):
+            previews._simulator_example(root, example)
         self.assertEqual(stock.read_text(), original)
         variant = (examples / (previews.MEDIA_FIXTURE + '.rs')).read_text()
         self.assertIn(previews.MEDIA_REQUEST, variant)
         self.assertNotIn('session_exec-', variant)
         self.assertLess(variant.index('message_accepted'), variant.index('invalid_request'))
         self.assertLess(variant.index('invalid_request'), variant.index('turn_done'))
+        auth = (examples / (previews.AUTH_FIXTURE + '.rs')).read_text()
+        self.assertNotIn('"send_message"', auth)
+        self.assertIn('"sessions":[]', auth)
+        self.assertIn('"ev":"model_info"', auth)
+        self.assertIn('"auth_method":std::env::var("MOBILE_PREVIEW_METHOD")', auth)
+        poll = auth.split('"runtime_command" if')[1].split('"get_history" =>')[0]
+        self.assertIn('req["args"] == json!(["mobile_session"])', poll)
+        self.assertIn('"mobile_session":true, "session_id":sid, "provider":"openai", "model":"gpt-5.1"', poll)
+        self.assertNotIn('auth_method', poll)
         self.enterContext(patch.object(previews, 'internal_sources', return_value=self.pins))
         prepare = self.enterContext(patch.object(previews, 'prepare'))
         paths = []
         folder = root / self.scene['after']
         folder.mkdir()
-        for fixture in phone.MEDIA:
+        for fixture in (*phone.MEDIA, *phone.AUTH):
             recipe = self.scene | dict(fixture=fixture, title='Night', caption='Caption',
                                        alt_before='Before', alt_after='After')
+            if fixture in phone.AUTH:
+                with self.assertRaisesRegex(ValueError, 'stills'):
+                    render.validate(recipe | dict(video='observe'), self.pins, internal=True)
             path = folder / f'{fixture}.json'
             path.write_text(json.dumps(recipe))
             paths.append(str(path))
         render.main(['--internal', '--prepare', '--jcode', 'sibling', '--artifacts', 'bins', *paths])
         prepare.assert_called_once_with(Path('bins'), Path('sibling'),
-            {'build-1', 'build-2', previews.MEDIA_PREFIX + 'build-1'}, self.pins)
+            {'build-1', 'build-2', previews.MEDIA_PREFIX + 'build-1', previews.AUTH_PREFIX + 'build-1'}, self.pins)
 
     def test_media_stills_reject_blank_or_mistimed_thumbnails(self):
         frame = Image.new('RGB', (780, 1688), 'black')

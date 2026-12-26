@@ -67,6 +67,8 @@ def validate(scene, pins, *, internal=False):
         raise ValueError('New tabs require a still comparison with an empty draft')
     if fixture in phone.MIC and (draft or 'video' in scene):
         raise ValueError('Microphone previews require stills with an empty draft')
+    if fixture in phone.AUTH and 'video' in scene:
+        raise ValueError('Authentication previews require stills with an empty draft')
     if fixture in (*phone.PRIVACY, 'ring-glasses', *phone.SETTINGS_SECTIONS, *phone.CLEAR_MENU) and 'video' in scene:
         raise ValueError('Settings and privacy previews require stills with an empty draft')
     if fixture in phone.RELAY:
@@ -191,6 +193,8 @@ def main(argv=None):
                             if scene['fixture'] == 'refresh-photo')
             versions.update(previews.MEDIA_PREFIX + scene['before'] for scene in phones
                             if scene['fixture'] in phone.MEDIA)
+            versions.update(previews.AUTH_PREFIX + scene['before'] for scene in phones
+                            if scene['fixture'] in phone.AUTH)
             previews.prepare(args.artifacts, args.jcode, versions, pins)
             return
 
@@ -214,6 +218,10 @@ def main(argv=None):
                 ref = scene['before']
                 fixture, _ = previews.verified(args.artifacts, previews.MEDIA_PREFIX + ref,
                                                pins[ref], previews.MEDIA_FIXTURE)
+            elif scene['fixture'] in phone.AUTH:
+                ref = scene['before']
+                fixture, _ = previews.verified(args.artifacts, previews.AUTH_PREFIX + ref,
+                                               pins[ref], previews.AUTH_FIXTURE)
             return phone.capture(scene, binary, fixture, frames=frames), proof
 
         for path, scene in scenes:

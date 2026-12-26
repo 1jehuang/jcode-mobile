@@ -135,6 +135,17 @@ the direct Cloud gateway. Do not attribute the direct-only upload phase,
 rejected-prompt Edit control or iOS video sampling to these captures.
 The desktop loopback simulator is not an execution workspace.
 
+### Authentication in a new chat
+
+`auth-oauth` and `auth-api-key` share one disposable variant of the **before**
+build's Cloud VM simulator. Both apps create an empty chat. `RuntimeInfo`
+reports the method and `ModelInfo` names OpenAI, GPT-5.1 and that method.
+Capture waits for the composer's passive `Info` read, which reports the same
+session, provider and model without repeating the method. No message is sent.
+These stills show the shared footer, **not** direct gateway behavior or a real
+login. Use `new-tab-places` for the pending Cloud connection and `route-unknown`
+for a computer that reports a model and provider but no method.
+
 ### Execution environment previews
 
 For the FrameKernel comparison, `start-tab` and `sandbox-working` support
