@@ -308,6 +308,14 @@ impl MobileApp {
             .filter(|(id, s)| self.tab_has_work(*id, s, cx))
             .map(|(id, s)| Source::Tab(id, s));
         for source in computers.chain(computer_tabs).chain(cloud).chain(unlisted) {
+            if let Some((host, path)) = &self.synced.folder_scope {
+                let Source::Computer(s) = source else { continue };
+                if !s.can_transfer() || clean(s.host.as_deref()) != Some(host.as_str())
+                    || crate::app::recent_dirs::folder(s.cwd.as_deref()) != Some(path.as_str())
+                {
+                    continue;
+                }
+            }
             let id = source.session_id();
             // Skip blanks before deduplication: a stale zero-count placeholder
             // must not hide a real tab or a populated catalog from another source.
@@ -317,14 +325,6 @@ impl MobileApp {
                 || matches!(source, Source::Cloud(s) if s.archived || s.parent_session_id.is_some())
             {
                 continue;
-            }
-            if let Some((host, path)) = &self.synced.folder_scope {
-                let Source::Computer(s) = source else { continue };
-                if !s.can_transfer() || clean(s.host.as_deref()) != Some(host.as_str())
-                    || crate::app::recent_dirs::folder(s.cwd.as_deref()) != Some(path.as_str())
-                {
-                    continue;
-                }
             }
             let tab = match source {
                 Source::Tab(id, state) => Some((id, state)),
@@ -717,6 +717,7 @@ mod tests {
             cx.update(|window, cx| view.update(cx, |app, cx| {
                 app.device = Some((width, 844.));
                 app.synced.sessions = serde_json::from_value(json!([
+                    {"session_id":"match","source":"local","host":"Desktop","cwd":"/repo"},
                     {"session_id":"match","source":"local","host":" Mac ","cwd":" /repo/// ","message_count":2},
                     {"session_id":"other","source":"local","host":"mac","cwd":"/repo"},
                     {"session_id":"nested","source":"local","host":"Mac","cwd":"/repo/sub"},

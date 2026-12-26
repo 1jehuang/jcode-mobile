@@ -148,6 +148,7 @@ impl MobileApp {
     }
 
     fn show_drawer(&mut self, cx: &mut Context<Self>) {
+        self.clear_folder_scope();
         self.reveal_drawer();
         self.send(|id| Request::ListSessions { id });
         self.refresh_synced_sessions(cx);
