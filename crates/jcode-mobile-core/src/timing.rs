@@ -10,7 +10,18 @@
 //!
 //! When diagnostics are started, allowlisted stage/event names and durations
 //! are also buffered for authenticated upload. Event detail strings stay local.
-use std::time::Duration;
+use serde::Deserialize as _;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+pub(crate) fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64
+}
+
+/// Optional display metadata must never reject an otherwise valid response.
+pub(crate) fn optional_start_ms<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(value.as_u64().filter(|&ms| ms > 0 && ms <= now_ms()))
+}
 
 /// Process start, captured as early as `main` calls it.
 pub fn process_start() -> std::time::Instant {

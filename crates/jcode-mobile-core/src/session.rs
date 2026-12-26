@@ -190,6 +190,8 @@ pub enum ConnectionOutput {
     Event(ApiEvent),
     /// Direct Cloud display metadata. Not an SDK command or transcript entry.
     ExecutionEnvironments { session_id: String, environments: Vec<crate::ExecutionEnvironment> },
+    /// Display only. A timestamp is not a receipt or evidence of a busy session.
+    ActiveTurnStarted { session_id: String, started_at_ms: u64 },
     /// Display-only, scoped to a verified link. Never an instruction to reroute.
     ServingRoute { session_id: String, route: crate::ServingRoute },
     /// Repaint after the device worker claims a send or the SDK acknowledges it.
@@ -555,6 +557,9 @@ pub struct SyncedPages {
     pages: Vec<std::sync::Arc<[DecodedMessage]>>,
     // Tool grouping can hide the last wire sequence in the visible projection.
     last_seq: Option<u64>,
+    /// Wire sequence and original date of the newest human prompt. An
+    /// undated prompt still prevents an older page lending it a start time.
+    pub last_prompt: Option<(u64, Option<u64>)>,
     pub prior_prompt: Option<crate::mobile_sync::PriorPrompt>,
     /// Latest-tail authority travels with these pages, including deferred tails.
     pub prompt_count: Option<usize>,
@@ -589,6 +594,12 @@ impl SyncedPages {
         self.prior_prompt = None;
         if self.pages.is_empty() {
             self.last_seq = rows.last().map(|row| row.seq);
+        }
+        if self.last_prompt.is_none() {
+            self.last_prompt = rows.iter().rev().find(|row| synced_user_prompt(row)).map(|row| {
+                let at = row.created_at.as_deref().and_then(crate::timing::timestamp_ms);
+                (row.seq, at.filter(|&ms| ms > 0))
+            });
         }
         let todo_finished_at_ms = crate::todos::completion_time(rows.iter().chain(
             self.pages.iter().flat_map(|page| page.iter().map(|(message, _)| message)),
@@ -809,6 +820,8 @@ pub struct AlertTurn {
 struct LocalTurn {
     /// Only a send we observed, never the start of an attach or a stream.
     started: Option<Instant>,
+    /// Wall time includes suspension. Joining a turn must not claim a local send.
+    started_at_ms: Option<u64>,
     /// Unlike Settings, the activity line must not reuse the previous turn's usage.
     has_usage: bool,
     /// Display only. Public session/epoch fields can change before the next attachment.
@@ -1273,6 +1286,11 @@ impl SessionState {
         self.local_turn.started
     }
 
+    /// The original send or a server-confirmed start for this attachment.
+    pub fn turn_started_at_ms(&self) -> Option<u64> {
+        self.local_turn.started_at_ms
+    }
+
     /// Latest reported provider call in this turn, not a cumulative total.
     pub fn live_tokens(&self) -> Option<(u64, u64)> {
         self.local_turn.has_usage.then_some((self.token_input, self.token_output))
@@ -1337,6 +1355,7 @@ impl SessionState {
                 let e = self.entry(Role::User, text);
                 self.local_turn = LocalTurn {
                     started: Some(Instant::now()),
+                    started_at_ms: Some(crate::timing::now_ms()),
                     prompt_id: Alert::apple_fallback().then_some(e.id),
                     outgoing: self.direct_unconfirmed.is_some().then_some(e.id),
                     ..Default::default()
@@ -1413,6 +1432,15 @@ impl SessionState {
                 return;
             }
             ConnectionOutput::InterruptQueueChanged => return,
+            ConnectionOutput::ActiveTurnStarted { session_id, started_at_ms } => {
+                if self.live_direct_turn()
+                    && self.session_id.as_ref() == Some(&session_id)
+                    && started_at_ms > 0 && started_at_ms <= crate::timing::now_ms()
+                {
+                    self.local_turn.started_at_ms.get_or_insert(started_at_ms);
+                }
+                return;
+            }
             ConnectionOutput::ServingRoute { session_id, route } => {
                 if self.phase == ConnectionPhase::Connected && !session_id.is_empty()
                     && self.session_id.as_ref() == Some(&session_id)
@@ -2766,6 +2794,32 @@ mod tests {
         assert!(s.turn_finished_at_ms.is_some());
         s.apply_history("another".into(), vec![hm("assistant", "other reply")], vec![]);
         assert_eq!(s.turn_finished_at_ms, None);
+    }
+
+    #[test]
+    fn synced_clock_tracks_the_latest_human_prompt_across_pages_not_tool_or_notice_dates() {
+        use serde_json::json;
+        let page = |rows| serde_json::from_value(rows).unwrap();
+        let tail = SyncedPages::default().prepend(page(json!([
+            {"seq":4, "role":"assistant", "text":"", "created_at":"2025-01-01T00:00:30Z",
+             "tool_calls":[{"id":"x","name":"read"}]},
+            {"seq":5, "role":"user", "text":"output", "created_at":"2025-01-01T00:00:40Z",
+             "tool_results":[{"tool_use_id":"x","content":"ok"}]},
+            {"seq":6, "role":"system", "text":"update", "created_at":"2025-01-01T00:00:50Z"}
+        ])), true).pages;
+        assert_eq!(tail.last_prompt, None);
+        for (date, expected) in [
+            (Some("2024-12-31T16:00:00.750-08:00"), Some(1_735_689_600_750)),
+            (Some("bad"), None), (Some("1970-01-01T00:00:00Z"), None), (None, None),
+        ] {
+            let previous = tail.clone().prepend(page(json!([
+                {"seq":3, "role":"user", "text":"current", "created_at":date}
+            ])), true).pages;
+            let all = previous.prepend(page(json!([
+                {"seq":1, "role":"user", "text":"older", "created_at":"2024-12-31T23:00:00Z"}
+            ])), false);
+            assert_eq!(all.pages.last_prompt, Some((3, expected)));
+        }
     }
 
     #[test]

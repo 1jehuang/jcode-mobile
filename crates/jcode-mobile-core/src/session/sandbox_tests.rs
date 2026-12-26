@@ -36,6 +36,41 @@ fn running() -> SessionState {
 }
 
 #[test]
+fn joined_turn_time_is_display_only_and_cannot_cross_a_send_or_session_boundary() {
+    let mut s = running();
+    let started = |id: &str, at| ConnectionOutput::ActiveTurnStarted {
+        session_id: id.into(), started_at_ms: at,
+    };
+    for invalid in [started(OTHER, 123), started(SID, 0), started(SID, u64::MAX)] {
+        s.apply(invalid);
+        assert_eq!(s.turn_started_at_ms(), None);
+    }
+    s.apply(started(SID, 123));
+    s.apply(Event(E::History { session_id: SID.into(), messages: vec![], images: vec![] }));
+    s.apply(started(SID, 456));
+    assert_eq!(s.turn_started_at_ms(), Some(123));
+    assert!(s.turn_started().is_none(), "the phone did not send this turn");
+    s.apply(Link(Phase::Reconnecting { attempt: 1 }));
+    s.apply(started(SID, 789));
+    assert_eq!(s.turn_started_at_ms(), None);
+    s.apply(Event(hello()));
+    s.apply(Event(attached(SID)));
+    s.apply(Link(Phase::Connected));
+    s.apply(started(SID, 123));
+    assert_eq!(s.turn_started_at_ms(), Some(123));
+    s.apply(Event(E::TurnDone { session_id: SID.into(), pending_soft_interrupts: None }));
+    s.apply(started(SID, 123));
+    assert_eq!(s.turn_started_at_ms(), None);
+    s.apply_intent(LocalIntent::UserSentMessage("next".into()));
+    let local = s.turn_started_at_ms().unwrap();
+    s.apply(started(SID, 123));
+    s.apply_intent(LocalIntent::UserQueuedInterrupt("follow-up".into()));
+    assert_eq!(s.turn_started_at_ms(), Some(local));
+    s.apply(Event(attached(OTHER)));
+    assert_eq!(s.turn_started_at_ms(), None);
+}
+
+#[test]
 fn sandbox_is_display_only_for_a_live_direct_turn() {
     let mut s = running();
     s.apply_intent(LocalIntent::UserSentMessage("sandbox".into()));

@@ -52,6 +52,9 @@ pub struct Snapshot {
     pub session_id: String,
     pub state: State,
     pub active_turn_id: Option<String>,
+    /// The gateway's active turn, not the time this view was refreshed.
+    #[serde(default, deserialize_with = "crate::timing::optional_start_ms")]
+    pub active_turn_started_at_ms: Option<u64>,
     pub failed_turn_id: Option<String>,
     pub revision: Option<String>,
     pub provider: Option<String>,

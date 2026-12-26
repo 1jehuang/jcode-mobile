@@ -1,5 +1,6 @@
 //! Account-scoped synced transcript browsing and explicit local-to-cloud continuation.
 use crate::cloud::{Account, CLIENT_NAME};
+use crate::timing::optional_start_ms as optional_event_ms;
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU16;
 use std::sync::OnceLock;
@@ -153,17 +154,6 @@ pub struct SessionLayout {
     /// may be foreground now while this is still the most recent Jcode window.
     #[serde(default, deserialize_with = "optional_event_ms")]
     pub focused_at_ms: Option<u64>,
-}
-
-// An invalid optional timestamp must not drop a usable legacy position or
-// turn a future value into a permanent winner over this device's selections.
-fn optional_event_ms<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
-    let value = serde_json::Value::deserialize(d)?;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64;
-    Ok(value.as_u64().filter(|&ms| ms > 0 && ms <= now))
 }
 
 // A bad or newer layout must not make the entire session list unreadable.
