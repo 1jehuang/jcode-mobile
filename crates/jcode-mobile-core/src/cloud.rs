@@ -344,9 +344,17 @@ impl AccountStore {
     }
     pub fn load(&self) -> Option<Account> {
         let mut session = crate::github::session();
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        if !session.begin_restore() {
+            return None;
+        }
         #[cfg(target_os = "ios")]
         {
-            session.clear();
+            // A failed Keychain delete must not revive an old account or its
+            // GitHub token. Also block the legacy plaintext migration here.
+            if keychain::signed_out() {
+                return None;
+            }
             if let Some(a) = keychain::load(&mut session) {
                 return Some(a);
             }
@@ -363,7 +371,6 @@ impl AccountStore {
         }
         #[cfg(target_os = "android")]
         {
-            session.clear();
             let bytes = android_account_storage().ok()?.read().ok()??;
             let account = serde_json::from_slice(&bytes).ok()?;
             session.restore(&account, &bytes);
@@ -383,10 +390,13 @@ impl AccountStore {
         crate::github::session().save_account(account, |_login| {
             #[cfg(any(target_os = "ios", target_os = "android"))]
             {
+                let unavailable = |_| std::io::Error::other("Secure account storage is unavailable.");
                 #[cfg(target_os = "ios")]
-                keychain::save(account, _login)?;
+                keychain::save(account, _login).map_err(unavailable)?;
                 #[cfg(target_os = "android")]
-                android_account_storage()?.write(&crate::github::protected_bytes(account, _login)?)?;
+                android_account_storage()
+                    .and_then(|store| store.write(&crate::github::protected_bytes(account, _login)?))
+                    .map_err(unavailable)?;
                 self.clear_file();
                 Ok(())
             }
@@ -396,17 +406,15 @@ impl AccountStore {
     }
     pub fn clear(&self) {
         let mut session = crate::github::session();
-        session.clear();
+        session.sign_out();
         clear_warm_target();
         crate::cloud_direct::clear();
         crate::execution::clear_device();
         #[cfg(target_os = "ios")]
         keychain::clear();
         #[cfg(target_os = "android")]
-        if let Ok(store) = android_account_storage() {
-            if let Err(error) = store.clear() {
-                log::warn!("Android secure account removal failed: {error}");
-            }
+        if android_account_storage().and_then(|store| store.clear()).is_err() {
+            log::warn!("Android secure account removal failed");
         }
         self.clear_file();
     }
@@ -482,6 +490,15 @@ mod keychain {
 
     /// errSecInteractionNotAllowed: protected data is not available yet.
     const INTERACTION_NOT_ALLOWED: i32 = -25308;
+    const ITEM_NOT_FOUND: i32 = -25300;
+
+    fn sign_out_marker() -> std::path::PathBuf {
+        super::AccountStore::default_location().path.with_extension("signed-out")
+    }
+
+    pub(super) fn signed_out() -> bool {
+        sign_out_marker().try_exists().unwrap_or(true)
+    }
 
     pub(super) fn read() -> Result<Vec<u8>, i32> {
         get_generic_password(SERVICE, ACCOUNT).map_err(|e| e.code())
@@ -507,7 +524,13 @@ mod keychain {
         Some(account)
     }
     pub fn save(account: &Account, login: Option<&crate::github::Login>) -> std::io::Result<()> {
-        write(&crate::github::protected_bytes(account, login)?)
+        write(&crate::github::protected_bytes(account, login)?)?;
+        // Never clear a sign-out marker on load, migration of an old Keychain
+        // item, or a GitHub edit. Only a new durable sign-in can re-enable it.
+        match std::fs::remove_file(sign_out_marker()) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
     }
     // A GitHub edit must neither replace the account item nor change its
     // protection. SecItemUpdate fails if the sign-in has disappeared.
@@ -539,7 +562,20 @@ mod keychain {
             .map_err(|e| std::io::Error::other(e.to_string()))
     }
     pub fn clear() {
-        let _ = delete_generic_password(SERVICE, ACCOUNT);
+        // Record intent outside Keychain before deleting. A transient platform
+        // failure or interrupted clear must not re-enable the previous login.
+        let marker = sign_out_marker();
+        let marked = std::fs::create_dir_all(marker.parent().unwrap())
+            .and_then(|_| std::fs::write(&marker, b"1"));
+        if let Err(error) = delete_generic_password(SERVICE, ACCOUNT)
+            && error.code() != ITEM_NOT_FOUND
+            && update(br#"{"signed_out":true}"#).is_err()
+        {
+            log::warn!("Keychain account removal failed");
+            if marked.is_err() {
+                log::warn!("Could not persist sign-out marker");
+            }
+        }
     }
 }
 

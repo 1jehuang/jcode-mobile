@@ -130,7 +130,14 @@ fn owner(key: &str) -> Owner {
 
 /// GitHub credentials are only delivered by Jcode's production Cloud gateway.
 pub fn supported(account: &Account) -> bool {
-    account.api_base == DEFAULT_API_BASE
+    // Only phone builds have protected storage. Desktop development and
+    // synthetic tests can exercise the same API with process memory only.
+    cfg!(any(
+        target_os = "ios",
+        target_os = "android",
+        debug_assertions,
+        test
+    )) && account.api_base == DEFAULT_API_BASE
         && !account.api_key.is_empty()
         && account.api_key.bytes().all(|b| b.is_ascii_graphic())
 }
@@ -141,19 +148,35 @@ pub fn supported(account: &Account) -> bool {
 pub(crate) struct Session {
     owner: Option<Owner>,
     login: Option<Login>,
+    signed_out: bool,
 }
 
 pub(crate) fn session() -> MutexGuard<'static, Session> {
     static ACTIVE: Mutex<Session> = Mutex::new(Session {
         owner: None,
         login: None,
+        signed_out: false,
     });
     ACTIVE.lock().unwrap()
 }
 
 impl Session {
     pub(crate) fn clear(&mut self) {
-        *self = Self::default();
+        self.owner = None;
+        self.login = None;
+    }
+
+    pub(crate) fn sign_out(&mut self) {
+        self.clear();
+        self.signed_out = true;
+    }
+
+    // Block even a same-process reload if the OS refused both secure deletion
+    // and the persistent marker. Only a successful account save lifts this.
+    #[cfg(any(target_os = "ios", target_os = "android", test))]
+    pub(crate) fn begin_restore(&mut self) -> bool {
+        self.clear();
+        !self.signed_out
     }
 
     pub(crate) fn activate(&mut self, account: &Account) {
@@ -175,6 +198,7 @@ impl Session {
             self.clear();
         }
         save(self.login.as_ref())?;
+        self.signed_out = false;
         self.activate(account);
         Ok(())
     }
@@ -316,6 +340,10 @@ mod tests {
             assert_eq!(request.method_ref().unwrap(), "GET");
             assert_eq!(request.uri_ref().unwrap(), "https://api.github.com/user");
             let auth = &request.headers_ref().unwrap()["Authorization"];
+            assert_eq!(
+                request.headers_ref().unwrap()["X-GitHub-Api-Version"],
+                "2026-03-10"
+            );
             assert!(auth.is_sensitive());
             assert!(auth == &format!("Bearer {}", token()));
             assert!(!format!("{request:?}").contains(&token()));
@@ -513,13 +541,40 @@ mod tests {
         }
         let mut session = Session::default();
         session.restore(&a, &record);
-        session.clear();
+        session.sign_out();
         assert!(session.login(&a.api_key).is_none());
         assert!(
             session
                 .update(&a, Some(login()), |_, _| panic!("signed-out write"))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn failed_clear_and_failed_sign_in_cannot_reload_a_stale_credential() {
+        let a = account();
+        let mut session = Session::default();
+        let mut stale = protected_bytes(&a, Some(&login())).unwrap();
+        assert!(session.begin_restore());
+        session.restore(&a, &stale);
+        session.sign_out();
+        assert!(!session.begin_restore());
+        assert!(
+            session
+                .save_account(&a, |_| Err(std::io::ErrorKind::PermissionDenied.into()))
+                .is_err()
+        );
+        assert!(!session.begin_restore());
+        session
+            .save_account(&a, |login| {
+                assert!(login.is_none());
+                stale = protected_bytes(&a, login)?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(session.begin_restore());
+        session.restore(&a, &stale);
+        assert!(session.login(&a.api_key).is_none());
     }
 
     #[test]

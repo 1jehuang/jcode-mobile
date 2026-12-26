@@ -262,9 +262,17 @@ public final class AndroidServices {
         return generator.generateKey();
     }
     private byte[] accountAad() { return (activity.getPackageName() + ":accounts:v1").getBytes(java.nio.charset.StandardCharsets.UTF_8); }
+    private static File signOutMarker(AtomicFile file) {
+        return new File(file.getBaseFile().getParentFile(), "accounts.signed-out");
+    }
     public byte[] accountRead() throws Exception {
+        return readAccount(false);
+    }
+    private byte[] readAccount(boolean verifyingWrite) throws Exception {
         synchronized (ACCOUNT_LOCK) {
             AtomicFile file = accountFile();
+            // A blocked or interrupted clear must never reactivate an old account.
+            if (!verifyingWrite && !java.nio.file.Files.notExists(signOutMarker(file).toPath())) return null;
             if (!file.getBaseFile().exists() && !new File(file.getBaseFile().getPath() + ".bak").exists()) return null;
             byte[] blob;
             try (FileInputStream in = file.openRead(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
@@ -298,18 +306,29 @@ public final class AndroidServices {
                 out.getFD().sync();
                 file.finishWrite(out);
                 out = null;
-                if (!Arrays.equals(accountRead(), plain)) throw new IOException("Encrypted account write verification failed");
+                if (!Arrays.equals(readAccount(true), plain)) throw new IOException("Encrypted account write verification failed");
+                java.nio.file.Files.deleteIfExists(signOutMarker(file).toPath());
             } catch (Exception error) { if (out != null) file.failWrite(out); throw error; }
         }
     }
     public void accountClear() throws Exception {
         new Handler(Looper.getMainLooper()).post(() -> TurnKeepAliveService.cancel(activity));
         synchronized (ACCOUNT_LOCK) {
-            KeyStore store = KeyStore.getInstance("AndroidKeyStore"); store.load(null);
-            if (store.containsAlias(ACCOUNT_KEY)) store.deleteEntry(ACCOUNT_KEY);
-            if (store.containsAlias(ACCOUNT_KEY)) throw new java.security.KeyStoreException("Cannot remove account encryption key");
-            AtomicFile file = accountFile(); file.delete();
-            if (file.getBaseFile().exists() || new File(file.getBaseFile().getPath() + ".bak").exists()) throw new IOException("Cannot remove encrypted account data");
+            // Attempt all three actions even when the filesystem or Keystore
+            // is unavailable. The empty marker is independent of the AES key.
+            try {
+                AtomicFile file = accountFile();
+                try {
+                    signOutMarker(file).createNewFile();
+                } finally {
+                    file.delete();
+                    if (file.getBaseFile().exists() || new File(file.getBaseFile().getPath() + ".bak").exists()) throw new IOException("Cannot remove encrypted account data");
+                }
+            } finally {
+                KeyStore store = KeyStore.getInstance("AndroidKeyStore"); store.load(null);
+                if (store.containsAlias(ACCOUNT_KEY)) store.deleteEntry(ACCOUNT_KEY);
+                if (store.containsAlias(ACCOUNT_KEY)) throw new java.security.KeyStoreException("Cannot remove account encryption key");
+            }
         }
     }
     public boolean openUrl(String url) {
