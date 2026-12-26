@@ -15,7 +15,8 @@ for file in "$SDK/swift-sdk.json" "$SWIFT/usr/bin/swift" \
   "$SIGN/live.mobileprovision" "$SIGN/share.mobileprovision"; do
   test -e "$file" || { printf 'Missing prerequisite: %s\n' "$file" >&2; exit 1; }
 done
-mkdir -p "$STATE/cargo" "$STATE/state/.appstoreconnect/builds"
+# Docker would create a missing mount source as root, which the build can't write.
+mkdir -p "$STATE/cargo" "$STATE/state/.appstoreconnect/builds" "${IOS_BUILD_TARGET_DIR:-$ROOT/target}"
 # Path dependency `../jcode` resolves to /jcode inside the container.
 JCODE_SRC="${JCODE_SRC:-$(cd "$ROOT/../jcode" 2>/dev/null && pwd -P)}"
 test -f "$JCODE_SRC/crates/jcode-voice/Cargo.toml" || { printf 'Missing jcode sibling: %s\n' "$JCODE_SRC" >&2; exit 1; }

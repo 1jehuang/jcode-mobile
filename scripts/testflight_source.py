@@ -1,7 +1,6 @@
 """Bind an iOS release to its actual inputs, not just its next Apple ordinal."""
 from datetime import datetime, timezone
 import hashlib
-import os
 from pathlib import Path
 import re
 import subprocess
@@ -32,27 +31,15 @@ def check_ref(root, ref, paths):
         raise ValueError(f'Stale TestFlight checkout in {root.name}. Integrate {ref} first.')
 
 
-def check_origin(root, ref, paths):
-    # A remote-tracking ref can be weeks out of date. Never fetch into the
-    # operator's checkout or assume an unseen commit is irrelevant.
-    if 'origin' not in git(root, 'remote').splitlines():
-        return
-    try:
-        reply = subprocess.check_output(
-            ['git', '-C', root, 'ls-remote', '--exit-code', 'origin', ref],
-            timeout=30, text=True, stderr=subprocess.PIPE, env={**os.environ, 'GIT_TERMINAL_PROMPT': '0'})
-        # A local mirror may also advertise refs/remotes/origin/HEAD.
-        tips = re.findall(r'^([0-9a-f]{40})\t' + re.escape(ref) + '$', reply, re.MULTILINE)
-        if len(tips) != 1:
-            raise ValueError(f'Unexpected origin reply for {root.name} {ref}.')
-        tip = tips[0]
-        git(root, 'rev-parse', '--verify', '--quiet', tip + '^{commit}')
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-        raise ValueError(f'Cannot confirm {root.name} {ref}. Run git fetch origin and check the release inputs.') from None
-    check_ref(root, tip, paths)
+def sibling_paths(lock, crates):
+    # Path dependencies have no checksum in Cargo.lock. Include exactly those
+    # sibling crates, not the user's entire Jcode checkout or its build cache.
+    return sorted(['Cargo.toml', *(
+        f'crates/{package["name"]}' for package in tomllib.loads(lock)['package']
+        if 'source' not in package and package['name'] not in {'jcode-mobile', *crates})])
 
 
-def source(root, *, upload=False):
+def source(root):
     # git archive substitutes the same epoch and hash read by the Rust stamp.
     if (root / '.git').exists():
         revision = git(root, 'log', '-1', '--format=%ct+%H')
@@ -61,33 +48,18 @@ def source(root, *, upload=False):
             raise ValueError('Fetch main before checking TestFlight sources.')
         for ref in refs:
             check_ref(root, ref, MOBILE)
-        if upload and git(root, 'branch', '--show-current') != 'main':
-            raise ValueError('Upload from the main worktree so pending edits are visible.')
-    elif not upload:
+    else:
         match = re.search(r'let archive = "(\d+\+[0-9a-f]{40})";', (root / STAMP).read_text())
         if not match:
             raise ValueError('Build from a Git checkout or a git archive of the release commit.')
         revision = match[1]
-    else:
-        raise ValueError('Upload from the current Git checkout, not a frozen source archive.')
 
-    # Path dependencies have no checksum in Cargo.lock. Include exactly those
-    # sibling crates, not the user's entire Jcode checkout or its build cache.
     sibling = root.parent / 'jcode'
-    paths = ['Cargo.toml']
-    for package in tomllib.loads((root / 'Cargo.lock').read_text())['package']:
-        name = package['name']
-        if 'source' not in package and name != 'jcode-mobile' and not (root / 'crates' / name).is_dir():
-            paths.append(f'crates/{name}')
-
-    if upload:
-        if not (sibling / '.git').exists():
-            raise ValueError('Upload with the current Jcode checkout, not archived path dependencies.')
-        check_origin(root, 'refs/heads/main', MOBILE)
-        check_origin(sibling, 'HEAD', paths)
+    crates = {path.name for path in (root / 'crates').iterdir()}
+    paths = sibling_paths((root / 'Cargo.lock').read_text(), crates)
 
     digest = hashlib.sha256()
-    for base, inputs in ((root, MOBILE), (sibling, sorted(paths))):
+    for base, inputs in ((root, MOBILE), (sibling, paths)):
         clean(base, inputs)
         for item in inputs:
             path = base / item
@@ -106,16 +78,74 @@ def source(root, *, upload=False):
     return commit, digest.hexdigest(), stamp
 
 
+def committed(repo, revision, inputs, prefix, blobs):
+    """The digest records of committed inputs, in the same order as source()."""
+    files = []
+    for line in filter(None, git(repo, 'ls-tree', '-rz', '--full-tree', revision, '--', *inputs).split('\0')):
+        meta, name = line.split('\t', 1)
+        mode, _, oid = meta.split()
+        if mode == '120000':
+            raise ValueError(f'Unexpected symlink in TestFlight inputs: {Path(name).name}')
+        if oid not in blobs:
+            data = subprocess.check_output(['git', '-C', repo, 'cat-file', 'blob', oid])
+            blobs[oid] = hashlib.sha256(data).digest()
+        files.append((name, blobs[oid]))
+    records = b''
+    for item in inputs:
+        inside = [file for file in files if file[0] == item or file[0].startswith(item + '/')]
+        for name, digest in sorted(inside, key=lambda file: Path(file[0])):
+            records += (prefix + name).encode() + b'\0' + digest
+    return records
+
+
+def contains(repo, ancestor, revision):
+    return subprocess.run(['git', '-C', repo, 'merge-base', '--is-ancestor', ancestor, revision],
+                          stderr=subprocess.DEVNULL).returncode == 0
+
+
+def previous_release(root, ordinal):
+    # Newest first. A superseded candidate can share the uploaded build's number.
+    entries = re.split(r'^## Build ', (root / 'docs/TESTFLIGHT.md').read_text(), flags=re.MULTILINE)[1:]
+    for entry in entries:
+        if re.search(rf'JcodeTestFlightOrdinal\W+{ordinal}\b', entry):
+            if match := re.search(r'Signed Mobile\W+([0-9a-f]{40})\b', entry):
+                return match[1]
+    raise ValueError(f'Record the signed Mobile commit of #{ordinal} in docs/TESTFLIGHT.md first.')
+
+
 def verify_upload(info):
+    """Check the commit that was signed, not whatever main has become since.
+
+    Later work belongs in the next build. It never revokes this one.
+    """
     revision = info.get('JcodeSourceRevision')
     if not isinstance(revision, str) or not re.fullmatch('[0-9a-f]{40}', revision):
-        raise ValueError('Missing TestFlight source revision. Rebuild from current main.')
-    current, digest, _ = source(ROOT, upload=True)
-    if info.get('JcodeSourceSHA256') != digest:
-        raise ValueError(f'Stale TestFlight inputs ({revision[:8]} vs {current[:8]}). Rebuild from current main.')
-    if git(ROOT, 'merge-base', revision, current) != revision:
-        raise ValueError('TestFlight revision is not in this checkout. Integrate it into main first.')
-    print(f'Verified TestFlight inputs: signed {revision[:8]}, checkout {current[:8]}')
+        raise ValueError('Missing TestFlight source revision. Rebuild from a commit on main.')
+    refs = git(ROOT, 'for-each-ref', '--format=%(refname)', 'refs/heads/main', 'refs/remotes/origin/main').splitlines()
+    on = [ref for ref in refs if contains(ROOT, revision, ref)]
+    if not on:
+        raise ValueError(f'TestFlight revision {revision[:8]} is not on main. Integrate it first.')
+    # Never take away something testers already have.
+    previous = previous_release(ROOT, int(info['JcodeTestFlightOrdinal']) - 1)
+    if not contains(ROOT, previous, revision):
+        raise ValueError(f'TestFlight revision {revision[:8]} is missing the previous release {previous[:8]}.')
+
+    crates = {Path(name).name for name in git(ROOT, 'ls-tree', '--name-only', revision, 'crates/').splitlines()}
+    paths = sibling_paths(git(ROOT, 'show', f'{revision}:Cargo.lock'), crates)
+    sibling = ROOT.parent / 'jcode'
+    blobs = {}
+    mobile = committed(ROOT, revision, MOBILE, 'mobile/', blobs)
+    # The app records one digest for both repositories. Find the Jcode commit
+    # that reproduces it, so uncommitted dependencies never match.
+    for commit in git(sibling, 'rev-list', '--full-history', '--max-count=200', 'HEAD', '--', *paths).splitlines():
+        records = mobile + committed(sibling, commit, paths, 'jcode/', blobs)
+        if hashlib.sha256(records).hexdigest() == info.get('JcodeSourceSHA256'):
+            break
+    else:
+        raise ValueError(f'The IPA does not match committed inputs at {revision[:8]}. Rebuild from that commit.')
+    later = git(ROOT, 'rev-list', '--count', f'{revision}..{on[0]}', '--', *MOBILE)
+    print(f'Verified TestFlight inputs: signed {revision[:8]}, Jcode inputs {commit[:8]}. '
+          f'Later app commits left for the next build: {later}')
 
 
 if __name__ == '__main__':

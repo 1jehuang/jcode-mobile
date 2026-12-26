@@ -15,7 +15,10 @@ Whenever you finish a round of edits to the iOS app, ship a TestFlight build
 without waiting to be asked:
 
 1. Commit your changes.
-2. Build and sign: `scripts/ios-bundle.sh --testflight`
+2. Pick one tested commit on `main` and build and sign it:
+   `scripts/ios-bundle.sh --testflight`. Upload it even if `main` has moved on.
+   Later work goes in the next build, so do not freeze the checkout or wait
+   for other sessions.
 3. Every eligible Jcode iOS upload from #112 onward goes to the existing
    **Public Beta** group through the [managed review queue](docs/RELEASE_NOTES.md#automatic-public-beta-distribution).
    Treat the staged summary as public **What to Test** copy. If the user

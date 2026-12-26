@@ -43,20 +43,27 @@ class SourceTests(unittest.TestCase):
         self.commit(self.sibling)
         self.commit(self.root)
         revision, digest, self.stamp = tf.source(self.root)
-        self.info = {'JcodeSourceRevision': revision, 'JcodeSourceSHA256': digest}
+        self.info = self.signed(revision, digest)
+        self.record(1, revision)
+
+    def signed(self, revision, digest):
+        return {'JcodeSourceRevision': revision, 'JcodeSourceSHA256': digest, 'JcodeTestFlightOrdinal': '2'}
+
+    def record(self, ordinal, revision):
+        (self.root / 'docs').mkdir(exist_ok=True)
+        (self.root / 'docs/TESTFLIGHT.md').write_text(
+            f'# Record\n\n## Build 9\n\n- **Signed Mobile** `{revision}`. JcodeTestFlightOrdinal `{ordinal}`.\n')
 
     def commit(self, repo):
         tf.git(repo, 'add', '.')
         tf.git(repo, 'commit', '-qm', 'change')
 
-    def test_archive_and_checkout_agree_but_wrong_executable_or_frozen_upload_is_rejected(self):
+    def test_archive_and_checkout_agree_but_wrong_executable_is_rejected(self):
         exported = self.root.parent / 'exported'
         exported.mkdir()
         archive = subprocess.check_output(['git', '-C', self.root, 'archive', 'HEAD'])
         subprocess.run(['tar', '-xC', exported], input=archive, check=True)
         self.assertEqual(tf.source(exported), tf.source(self.root))
-        with self.assertRaisesRegex(ValueError, 'current Git checkout'):
-            tf.source(exported, upload=True)
         app = exported / 'app'
         cmd = [sys.executable, exported / 'scripts/testflight_source.py', app]
         app.write_text(self.stamp)
@@ -67,8 +74,6 @@ class SourceTests(unittest.TestCase):
         self.assertIn('Stale iOS executable', run.stderr)
 
     def test_docs_recipes_build_output_and_unrelated_sibling_edits_do_not_revoke(self):
-        (self.root / 'docs').mkdir()
-        (self.root / 'docs/TESTFLIGHT.md').write_text('signed for review')
         (self.root / 'changelog').mkdir()
         (self.root / 'changelog/recipe.json').touch()
         self.commit(self.root)
@@ -77,65 +82,60 @@ class SourceTests(unittest.TestCase):
         (self.sibling / 'unrelated').touch()
         tf.verify_upload(self.info)
 
-    def test_pending_and_committed_changes_reject_old_ipa(self):
-        for file in (self.root / 'src/lib.rs', self.root / 'assets/icon.svg',
-                     self.root / 'ios-ext/Sources/Bridge.swift', self.root / 'Cargo.lock', self.voice):
+    def test_later_or_uncommitted_work_never_revokes_a_signed_commit(self):
+        for file in (self.root / 'src/lib.rs', self.root / 'assets/icon.svg', self.root / 'Cargo.lock',
+                     self.root / 'scripts/testflight_source.py', self.voice):
             with self.subTest(file=file):
-                revision, digest, _ = tf.source(self.root)
-                info = {'JcodeSourceRevision': revision, 'JcodeSourceSHA256': digest}
                 with file.open('a') as f:
-                    f.write('\n# new input\n')
-                with self.assertRaisesRegex(ValueError, 'Uncommitted'):
-                    tf.verify_upload(info)
+                    f.write('\n# next build\n')
+                tf.verify_upload(self.info)
                 self.commit(self.sibling if file == self.voice else self.root)
-                with self.assertRaisesRegex(ValueError, 'Stale TestFlight inputs'):
-                    tf.verify_upload(info)
+                tf.verify_upload(self.info)
+        tf.git(self.root, 'checkout', '-qb', 'elsewhere')
+        tf.verify_upload(self.info)
 
-    def test_old_release_branch_cannot_validate_against_itself(self):
-        (self.root / 'src/new.rs').touch()
+    def test_signed_inputs_must_match_the_commit_they_claim(self):
+        for file in (self.root / 'src/lib.rs', self.voice):
+            with self.subTest(file=file):
+                original = file.read_text()
+                file.write_text('never committed')
+                with patch.object(tf, 'clean'):
+                    revision, digest, _ = tf.source(self.root)
+                with self.assertRaisesRegex(ValueError, 'does not match committed inputs'):
+                    tf.verify_upload(self.signed(revision, digest))
+                file.write_text(original)
+        with self.assertRaisesRegex(ValueError, 'does not match committed inputs'):
+            tf.verify_upload({**self.info, 'JcodeSourceSHA256': None})
+
+    def test_signing_rejects_pending_edits_and_outdated_branches(self):
+        (self.root / 'src/lib.rs').write_text('pending')
+        with self.assertRaisesRegex(ValueError, 'Uncommitted'):
+            tf.source(self.root)
         self.commit(self.root)
         tf.git(self.root, 'checkout', '-qb', 'release', 'HEAD~1')
         with self.assertRaisesRegex(ValueError, 'Stale TestFlight checkout'):
-            tf.verify_upload(self.info)
-        tf.git(self.root, 'update-ref', 'refs/remotes/origin/main', 'main')
-        tf.git(self.root, 'branch', '-f', 'main', 'HEAD')
-        with self.assertRaisesRegex(ValueError, 'origin/main'):
             tf.source(self.root)
 
-    def test_upload_must_see_uncommitted_work_on_the_main_worktree(self):
-        other = self.root.parent / 'release'
-        tf.git(self.root, 'worktree', 'add', '-q', '-b', 'release', str(other))
-        (self.root / 'src/unshipped.rs').touch()
-        self.assertEqual(tf.source(other)[1], self.info['JcodeSourceSHA256'])
-        with patch.object(tf, 'ROOT', other), self.assertRaisesRegex(ValueError, 'main worktree'):
+    def test_revision_must_be_on_main_locally_or_on_origin(self):
+        tf.git(self.root, 'checkout', '-qb', 'side')
+        (self.root / 'src/side.rs').touch()
+        self.commit(self.root)
+        info = self.signed(*tf.source(self.root)[:2])
+        with self.assertRaisesRegex(ValueError, 'not on main'):
+            tf.verify_upload(info)
+        tf.git(self.root, 'update-ref', 'refs/remotes/origin/main', 'side')
+        tf.verify_upload(info)
+        with self.assertRaisesRegex(ValueError, 'not on main'):
+            tf.verify_upload({**info, 'JcodeSourceRevision': '0' * 40})
+
+    def test_never_ships_a_build_without_the_previous_release(self):
+        (self.root / 'src/shipped.rs').touch()
+        self.commit(self.root)
+        self.record(1, tf.git(self.root, 'rev-parse', 'HEAD'))
+        with self.assertRaisesRegex(ValueError, 'missing the previous release'):
             tf.verify_upload(self.info)
-
-    def test_upload_not_fooled_by_an_outdated_remote_tracking_ref(self):
-        for repo, name in [(self.root, 'src/lib.rs'), (self.sibling, 'crates/jcode-voice/src/lib.rs')]:
-            with self.subTest(repo=repo.name):
-                origin = repo.with_name(repo.name + '-origin')
-                tf.git(repo, 'clone', '-q', str(repo), str(origin))
-                tf.git(origin, 'config', 'user.name', 'Fixture')
-                tf.git(origin, 'config', 'user.email', 'fixture@example.invalid')
-                tf.git(origin, 'config', 'commit.gpgsign', 'false')
-                tf.git(repo, 'remote', 'add', 'origin', str(origin))
-                tf.git(repo, 'fetch', '-q', 'origin')
-                tf.verify_upload(self.info)
-                (origin / name).write_text('new upstream code')
-                self.commit(origin)
-                # Signing is offline. Only upload needs live upstream evidence.
-                self.assertEqual(tf.source(self.root)[1], self.info['JcodeSourceSHA256'])
-                with self.assertRaisesRegex(ValueError, 'fetch'):
-                    tf.verify_upload(self.info)
-                tf.git(repo, 'fetch', '-q', 'origin')
-                with self.assertRaisesRegex(ValueError, 'Stale TestFlight checkout'):
-                    tf.verify_upload(self.info)
-                tf.git(repo, 'remote', 'remove', 'origin')
-
-    def test_unreachable_origin_blocks_upload_not_signing(self):
-        tf.git(self.root, 'remote', 'add', 'origin', str(self.root.parent / 'missing'))
-        tf.source(self.root)
-        with self.assertRaisesRegex(ValueError, 'origin'):
+        self.record(7, self.info['JcodeSourceRevision'])
+        with self.assertRaisesRegex(ValueError, 'Record the signed Mobile commit of #1'):
             tf.verify_upload(self.info)
 
 

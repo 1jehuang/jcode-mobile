@@ -30,12 +30,13 @@ access, writes notes to Apple or submits a build for review.
 
 ## Upload an iOS build
 
-**Start with current Mobile `main`, not the last IPA's release branch.**
-Refresh `origin/main` and check for unpushed work on the authoritative local
-`main`. Integrate any newer changes before freezing the build. For a managed
-build, export that commit with `git archive` and the matching `../jcode` path
-dependencies into a new isolated directory. Do not sign from the managed
-machine's default checkout or copy another build's application outputs.
+**Pick a tested commit on Mobile `main`, then ship it.** Refresh `origin/main`,
+integrate unpushed work that is ready, and freeze that one commit. Work that
+lands later goes in the next build. **Never ask others to stop editing, and
+never rebuild just because `main` moved.** For a managed build, export the
+commit with `git archive` and the matching `../jcode` path dependencies into a
+new isolated directory. Do not sign from the managed machine's default checkout
+or copy another build's application outputs.
 
 Run `python3 scripts/testflight_source.py` in the source checkout (Python 3.11+).
 It prints the Mobile revision and SHA-256 of the build inputs, including
@@ -43,14 +44,17 @@ Swift, assets, `Cargo.lock` and local Jcode crates. It checks local refs, not
 the network. `scripts/ios-bundle.sh --testflight` builds with `--locked`,
 checks the compiled version stamp and rechecks the inputs before signing
 `JcodeSourceRevision` and `JcodeSourceSHA256` into the app plist. Upload with
-`asc_upload.py` from the authoritative `main` worktree, **not** a release
-worktree or a frozen archive. Keep the current Jcode checkout beside it.
-Before staging, upload also queries the configured origins for Mobile `main`
-and Jcode's default branch. If a tip is unknown, run `git fetch origin` in
-that repository and review incoming changes. The check never changes local
-branches or discards unpushed commits. The notes and reviewed
-recipes can follow the signed commit without forcing another build. If app
-inputs changed, rebuild and review the new IPA even if the ordinal is still free.
+`asc_upload.py` from a full Mobile checkout, not a frozen archive, with a Jcode
+checkout beside it that has the signed dependency commit in its history.
+
+Upload checks the signed commit, not the current files. The commit must be on
+`main` (local or fetched `origin/main`), its committed inputs must reproduce the
+signed digest, and it must contain the previous release. That last check reads
+the previous ordinal's **Signed Mobile** hash in `docs/TESTFLIGHT.md`, so record
+each build before the next upload. Later or uncommitted edits never revoke a
+signed build. Rebuild only for a failed check, a taken ordinal, or a problem in
+the build itself. The upload does not run tests. Confirm they passed on the
+signed commit.
 
 **Uploads now target external testers by default.** Starting with #112,
 the [external review queue](#automatic-public-beta-distribution) covers every

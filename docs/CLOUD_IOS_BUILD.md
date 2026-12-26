@@ -116,8 +116,9 @@ The script uses a fresh timestamp build number unless `BUILD_NUMBER` is set.
 This builds a candidate only. **It never uploads to TestFlight.** Do not upload a
 cloud proof build when a local release has already been uploaded. For an
 authorized release, verify the exact IPA, build number and source digest.
-Run `scripts/asc_upload.py` from the authoritative Mobile `main` worktree
-with the current Jcode checkout beside it, never from the frozen export.
+Run `scripts/asc_upload.py` from the Mobile checkout with the Jcode checkout
+beside it, never from the frozen export. Later commits on `main` do not make
+the candidate stale.
 
 ## Observed proof, 2026-11-06
 
