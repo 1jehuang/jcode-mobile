@@ -28,6 +28,7 @@ pub(super) struct Direct {
 pub(crate) struct Lease {
     pub(crate) renew_at: Instant,
     link: std::sync::Weak<Link>,
+    history_seen: u64,
 }
 
 impl Lease {
@@ -44,6 +45,26 @@ impl Lease {
             ms if now >= turn.started + Duration::from_millis(ms) => LinkHealth::Slow,
             _ => LinkHealth::Healthy,
         }
+    }
+
+    // Only a History join produces a running status on this adapter. Wait
+    // until the pump has forwarded that exact status, even if earlier turns
+    // finished while the SDK subscriber was still draining their events.
+    pub(crate) fn history_running(&mut self) {
+        self.history_seen += 1;
+    }
+
+    pub(crate) fn take_turn_start(&self, sid: &str) -> Option<crate::ConnectionOutput> {
+        let link = self.link.upgrade()?;
+        let mut state = link.state.lock().unwrap();
+        let state = state.as_mut()?;
+        let turn = state.active.as_ref()?;
+        if turn.session != sid || state.history_joins != self.history_seen || turn.cancelled.load(Ordering::Acquire) {
+            return None;
+        }
+        let RemoteStart::Pending(started_at_ms) = state.remote_start else { return None };
+        state.remote_start = RemoteStart::Off;
+        Some(crate::ConnectionOutput::ActiveTurnStarted { session_id: sid.into(), started_at_ms })
     }
 
     pub(crate) fn take_route(&self, sid: &str) -> Option<crate::ConnectionOutput> {
@@ -86,6 +107,8 @@ struct State {
     // Present only while opening a new fork, never on a child's reconnect.
     fork_source: Option<String>,
     active: Option<Arc<Turn>>,
+    history_joins: u64,
+    remote_start: RemoteStart,
     environments: Option<Vec<crate::ExecutionEnvironment>>,
     environments_changed: bool,
     route: crate::ServingRoute,
@@ -102,6 +125,13 @@ impl State {
             self.environments_changed = true;
         }
     }
+}
+
+// Display only. Never backdate Turn::started, the HTTP silence clock.
+enum RemoteStart {
+    Off,
+    AwaitingHistory,
+    Pending(u64),
 }
 
 struct Turn {
@@ -152,6 +182,7 @@ impl Direct {
         let state = State {
             frames: tx, token, provider: grant.provider, grant, inline_html: false, attached: None,
             fork_source: gateway.fork_source.take(), active: None, generation: 0,
+            history_joins: 0, remote_start: RemoteStart::Off,
             environments: None, environments_changed: false,
             route: Default::default(), route_changed: false, selection: 0,
         };
@@ -159,7 +190,7 @@ impl Direct {
     }
 
     pub(super) fn lease(&self, renew_at: Instant) -> Lease {
-        Lease { renew_at, link: Arc::downgrade(&self.link) }
+        Lease { renew_at, history_seen: 0, link: Arc::downgrade(&self.link) }
     }
 }
 
@@ -296,6 +327,7 @@ impl Link {
                     }
                     let turn = Turn::new(session_id, uuid::Uuid::new_v4().to_string())?;
                     s.generation += 1;
+                    s.remote_start = RemoteStart::Off;
                     s.active = Some(turn.clone());
                     Ok(turn)
                 });
@@ -405,6 +437,8 @@ impl Link {
             event: ApiEvent,
             provider: Option<Provider>,
             active_turn_id: Option<String>,
+            #[serde(default, deserialize_with = "crate::timing::optional_start_ms")]
+            active_turn_started_at_ms: Option<u64>,
             #[serde(flatten)]
             serving: serving::Metadata,
             #[serde(default, deserialize_with = "crate::environments::snapshot")]
@@ -434,7 +468,7 @@ impl Link {
             return Err(fatal(INVALID));
         }
         let history_generation = if matches!(request, A::GetHistory { .. }) {
-            self.state(|s| Ok(s.active.is_none().then_some(s.generation)))?
+            Some(self.state(|s| Ok((s.generation, s.active.is_none())))?)
         } else {
             None
         };
@@ -483,7 +517,13 @@ impl Link {
                     s.route_changed = s.route != crate::ServingRoute::default();
                     s.provider = reply.provider.unwrap_or(s.grant.provider);
                     s.active = active.clone();
-                    Ok(s.fork_source.as_ref() == Some(&session.session_id))
+                    let transient = s.fork_source.as_ref() == Some(&session.session_id);
+                    s.remote_start = if !transient && active.is_some() && matches!(request, A::AttachSession { .. }) {
+                        reply.active_turn_started_at_ms.map_or(RemoteStart::AwaitingHistory, RemoteStart::Pending)
+                    } else {
+                        RemoteStart::Off
+                    };
+                    Ok(transient)
                 })?;
                 // A source must be attached to fork it, but the phone will
                 // never display its turn on this link. Only join the child.
@@ -496,22 +536,35 @@ impl Link {
             (A::GetHistory { .. }, E::History { session_id, .. }) if requested == Some(session_id) => {
                 // Another phone may have started a turn since attachment.
                 // Peeking at an unrelated session must never change our target.
-                if let (Some(generation), Some(id)) = (history_generation, reply.active_turn_id) {
-                    let turn = Turn::new(session_id, id)?;
+                if let (Some((generation, was_idle)), Some(id)) = (history_generation, reply.active_turn_id) {
                     let joined = self.state(|s| {
                         if s.generation != generation || s.attached.as_ref() != Some(session_id) {
-                            return Ok(false);
+                            return Ok(None);
                         }
+                        if !was_idle {
+                            // A late snapshot can fill a missing attach timestamp,
+                            // never replace a clock, join again or revive a stopped turn.
+                            if matches!(s.remote_start, RemoteStart::AwaitingHistory)
+                                && s.active.as_ref().is_some_and(|turn| turn.id == id)
+                                && let Some(ms) = reply.active_turn_started_at_ms
+                            {
+                                s.remote_start = RemoteStart::Pending(ms);
+                            }
+                            return Ok(None);
+                        }
+                        let turn = Turn::new(session_id, id)?;
                         s.generation += 1;
                         s.active = Some(turn.clone());
-                        Ok(true)
-                    })?;
-                    if joined {
-                        self.send(ServerFrame::event(E::SessionStatus {
+                        s.remote_start = reply.active_turn_started_at_ms.map_or(RemoteStart::AwaitingHistory, RemoteStart::Pending);
+                        s.history_joins += 1;
+                        s.frames.send(ServerFrame::event(E::SessionStatus {
                             session_id: session_id.clone(),
                             status: "running".into(),
                             pending_soft_interrupts: None,
-                        }))?;
+                        })).map_err(|_| disconnected())?;
+                        Ok(Some(turn))
+                    })?;
+                    if let Some(turn) = joined {
                         self.run_turn(turn, None);
                     }
                 }
@@ -546,6 +599,7 @@ impl Link {
             (A::Clear { session_id }, E::Ok) => {
                 self.state(|s| {
                     s.generation += 1;
+                    s.remote_start = RemoteStart::Off;
                     s.route.session_api_cost = None;
                     s.route_changed = true;
                     s.update_environments(Vec::new());

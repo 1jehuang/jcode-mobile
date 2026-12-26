@@ -806,6 +806,7 @@ fn run(
                 emit(ConnectionOutput::Event(ApiEvent::Attached { session }));
                 if let Some(lease) = &renewal {
                     phase(ConnectionPhase::Connected);
+                    if let Some(output) = lease.take_turn_start(&sid) { emit(output); }
                     if let Some(output) = lease.take_environments(&sid) { emit(output); }
                     if let Some(output) = lease.take_route(&sid) { emit(output); }
                 }
@@ -961,7 +962,7 @@ fn session_loop(
     started: std::time::Instant,
     showed_cached: bool,
     initial: Receiver<ConnectionOutput>,
-    lease: Option<crate::execution::Lease>,
+    mut lease: Option<crate::execution::Lease>,
     recall: &RecallLink,
     composer: &Arc<AtomicBool>,
     video_sheet: Option<VideoSheet>,
@@ -1296,6 +1297,11 @@ fn session_loop(
                 if turn_ended {
                     joined_busy = false;
                 }
+                if let ApiEvent::SessionStatus { status, .. } = &event
+                    && status == "running" && let Some(link) = &mut lease
+                {
+                    link.history_running();
+                }
                 emit(ConnectionOutput::Event(event));
                 if turn_ended && std::mem::take(&mut resync_at_turn_end) {
                     let (client, sid, results) = (client.clone(), sid.to_string(), results.clone());
@@ -1311,6 +1317,9 @@ fn session_loop(
                 break LinkEnd::Lost;
             }
             None => {}
+        }
+        if busy && let Some(output) = lease.as_ref().and_then(|link| link.take_turn_start(sid)) {
+            emit(output);
         }
     };
     // An ACK can already be in the SDK waiter's channel at EOF, or arrive
