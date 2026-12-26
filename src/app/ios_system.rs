@@ -87,7 +87,7 @@ impl MobileApp {
             .pr(px(1.))
             .ink_right(t.input_border)
             .child(self.render_quick_actions(t, cx))
-            .child(self.render_drawer_search(t))
+            .child(self.render_drawer_search(t, cx))
             .child(self.render_session_list(t, window, cx))
             .child(self.render_account_footer(t, cx));
         div()

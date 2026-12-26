@@ -318,6 +318,14 @@ impl MobileApp {
             {
                 continue;
             }
+            if let Some((host, path)) = &self.synced.folder_scope {
+                let Source::Computer(s) = source else { continue };
+                if !s.can_transfer() || clean(s.host.as_deref()) != Some(host.as_str())
+                    || crate::app::recent_dirs::folder(s.cwd.as_deref()) != Some(path.as_str())
+                {
+                    continue;
+                }
+            }
             let tab = match source {
                 Source::Tab(id, state) => Some((id, state)),
                 _ => id.and_then(|id| open.get(id).copied()),
@@ -410,9 +418,11 @@ impl MobileApp {
             .flex()
             .flex_col()
             .py(px(5.))
-            .when(query.is_empty(), |d| d.child(self.drawer_accounts(t, cx)));
+            .when(query.is_empty() && self.synced.folder_scope.is_none(), |d| d.child(self.drawer_accounts(t, cx)));
         if rows.is_empty() && !self.synced.loading {
-            let text = if !query.is_empty() {
+            let text = if self.synced.folder_scope.is_some() {
+                "No chats in this folder"
+            } else if !query.is_empty() {
                 "No matching sessions"
             } else if self.session.phase == ConnectionPhase::Connected {
                 "No sessions yet"
@@ -696,6 +706,53 @@ mod tests {
     use super::{Machine, Runtime};
     use crate::app::navigation_coverage::mount;
     use serde_json::json;
+
+    #[gpui::test]
+    fn folder_chats_isolate_computer_history_and_restore_all_chats(cx: &mut gpui::TestAppContext) {
+        use crate::app::navigation_coverage::{draw, tap};
+        use gpui::px;
+        let (view, cx) = mount(cx);
+        for width in [390., 1024.] {
+            cx.simulate_resize(gpui::size(px(width), px(844.)));
+            cx.update(|window, cx| view.update(cx, |app, cx| {
+                app.device = Some((width, 844.));
+                app.synced.sessions = serde_json::from_value(json!([
+                    {"session_id":"match","source":"local","host":" Mac ","cwd":" /repo/// ","message_count":2},
+                    {"session_id":"other","source":"local","host":"mac","cwd":"/repo"},
+                    {"session_id":"nested","source":"local","host":"Mac","cwd":"/repo/sub"},
+                    {"session_id":"empty","source":"local","host":"Mac","cwd":"/repo","message_count":0}
+                ])).unwrap();
+                app.session.session_list = serde_json::from_value(json!([
+                    {"session_id":"cloud","status":"idle","working_dir":"/repo"}
+                ])).unwrap();
+                let tab = app.active_tab;
+                app.composer.update(cx, |i, cx| i.set_text("draft", cx));
+                app.drawer_search.update(cx, |i, cx| i.set_text("other", cx));
+                app.drawer_scroll.set_offset(gpui::point(px(0.), px(-80.)));
+                app.open_folder_chats(" Mac".into(), "/repo/".into(), window, cx);
+                assert_eq!(app.active_tab, tab);
+                assert_eq!(app.composer.read(cx).text(), "draft");
+                assert!(app.drawer_search.read(cx).text().is_empty());
+                assert_eq!(app.drawer_scroll.offset().y, px(0.));
+                assert_eq!(app.drawer_open, width == 390.);
+                app.drawer_t = if app.drawer_open { 1. } else { 0. };
+                let rows = app.drawer_rows("", cx);
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].source.session_id(), Some("match"));
+            }));
+            draw(cx);
+            assert!(cx.debug_bounds("drawer-local-session-match").is_some());
+            tap(cx, "drawer-all-chats");
+            draw(cx);
+            assert!(cx.debug_bounds("drawer-search-input").is_some());
+            assert!(cx.debug_bounds("drawer-local-session-other").is_some());
+            cx.update(|window, cx| view.update(cx, |app, cx| {
+                app.open_folder_chats("Mac".into(), "/repo".into(), window, cx);
+                app.close_drawer(cx);
+                assert!(app.synced.folder_scope.is_none());
+            }));
+        }
+    }
 
     #[gpui::test]
     fn execution_snapshot_does_not_use_the_publishing_computer_as_an_executor(cx: &mut gpui::TestAppContext) {

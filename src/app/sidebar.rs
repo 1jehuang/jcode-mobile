@@ -117,12 +117,38 @@ impl MobileApp {
         self.show_drawer(cx);
     }
 
-    fn show_drawer(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn open_folder_chats(&mut self, host: String, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = super::recent_dirs::folder(Some(&path)) else { return };
+        let host = host.trim();
+        if host.is_empty() || self.account.is_none() { return; }
+        window.blur(cx);
+        self.drawer_search.update(cx, |input, cx| input.set_text("", cx));
+        self.drawer_scroll.set_offset(Default::default());
+        self.drawer_tab_swipe = None;
+        self.synced.folder_scope = Some((host.into(), path.into()));
+        if self.screen_width(window) < super::ios_system::WIDE_MIN {
+            self.reveal_drawer();
+        }
+        cx.notify();
+    }
+
+    fn clear_folder_scope(&mut self) {
+        if self.synced.folder_scope.take().is_some() {
+            self.drawer_scroll.set_offset(Default::default());
+            self.drawer_tab_swipe = None;
+        }
+    }
+
+    fn reveal_drawer(&mut self) {
         if !self.drawer_open {
             crate::haptics::play(crate::haptics::Haptic::Light);
         }
         self.drawer_open = true;
         self.drawer_last = std::time::Instant::now();
+    }
+
+    fn show_drawer(&mut self, cx: &mut Context<Self>) {
+        self.reveal_drawer();
         self.send(|id| Request::ListSessions { id });
         self.refresh_synced_sessions(cx);
         cx.notify();
@@ -219,6 +245,7 @@ impl MobileApp {
         // An explicit dismissal wins over a pull's eventual lift or idle end.
         self.cancel_drawer_pull(cx);
         // Silent: callers often already confirmed a tab or settings action.
+        self.clear_folder_scope();
         self.drawer_open = false;
         self.drawer_tab_swipe = None;
         self.drawer_drag = 0.;
@@ -322,7 +349,7 @@ impl MobileApp {
             .pt(px(self.drawer_insets.0))
             .pb(px(self.drawer_insets.1))
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(self.render_drawer_search(t))
+            .child(self.render_drawer_search(t, cx))
             .child(self.render_session_list(t, window, cx))
             .child(self.render_account_footer(t, cx));
         // GPUI hit-tests every pan event at the original contact. The panel
@@ -403,7 +430,22 @@ impl MobileApp {
     }
 
     /// Search field pinned at the top: filters by title, save label, and dir.
-    pub(super) fn render_drawer_search(&self, t: &Theme) -> impl IntoElement {
+    pub(super) fn render_drawer_search(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some((host, path)) = &self.synced.folder_scope {
+            return div().flex_none().px(px(10.)).py(px(4.)).child(
+                div().id("drawer-all-chats").debug_selector(|| "drawer-all-chats".into())
+                    .a11y_text_button().min_h(px(ROW_MIN)).px(px(10.))
+                    .flex().items_center().gap(px(8.)).rounded(px(10.))
+                    .ink_border(10., t.text_muted).cursor_pointer().active(|el| el.opacity(0.7))
+                    .child(super::label("‹ All chats", t.text_strong, 14.).flex_none())
+                    .child(super::label(format!("{host} · {path}"), t.text_secondary, 12.).min_w_0().truncate())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.clear_folder_scope();
+                        crate::haptics::play(crate::haptics::Haptic::Selection);
+                        cx.notify();
+                    })),
+            );
+        }
         div().flex_none().px(px(10.)).pt(px(4.)).pb(px(4.)).child(
             div()
                 .h(px(38.))

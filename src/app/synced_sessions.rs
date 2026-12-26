@@ -51,6 +51,7 @@ pub(super) struct State {
     // A source can be closed and reopened under another tab ID mid-command.
     starting_sessions: std::collections::HashSet<String>,
     pub(super) sessions: Vec<SyncedSession>,
+    pub(super) folder_scope: Option<(String, String)>, // computer host and normalized cwd
     pub(super) accounts_expanded: bool,
     commands: Vec<Command>,
     selected: Option<String>,
@@ -652,7 +653,7 @@ impl MobileApp {
             self.synced.external_retry = None;
             self.synced.lookup_outage = None;
             self.screen = Screen::Chat;
-            self.drawer_open = false;
+            self.close_drawer(cx);
             self.open_session_at_path(id, reply, send_path, cx);
             return;
         }
@@ -729,7 +730,7 @@ impl MobileApp {
         if let Some(session) = local {
             self.open_local_chat(session, reply, cx);
         } else if cloud {
-            self.drawer_open = false;
+            self.close_drawer(cx);
             self.open_session_at_path(id, reply, send_path, cx);
         } else {
             self.drawer_open = true;
