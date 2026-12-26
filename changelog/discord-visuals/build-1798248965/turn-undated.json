@@ -1,0 +1,13 @@
+{
+  "before": "build-1798247761",
+  "after": "build-1798248965",
+  "title": "When the start time is missing",
+  "caption": "If the computer doesn’t report when the request started, the activity stays visible without a timer.",
+  "alt_before": "Working shows only a few seconds since the chat opened.",
+  "alt_after": "Working appears without an elapsed time.",
+  "fixture": "turn-undated",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 0, 780, 1688],
+  "focus": [206, 546, 143, 46]
+}

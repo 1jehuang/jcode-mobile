@@ -1,0 +1,13 @@
+{
+  "before": "build-1798247761",
+  "after": "build-1798248965",
+  "title": "Reopen a busy chat",
+  "caption": "The timer counts from the start of your request, even if you open the chat much later.",
+  "alt_before": "Working shows only a few seconds since the chat opened.",
+  "alt_after": "Working shows two hours and seven minutes since the request started.",
+  "fixture": "turn-working",
+  "appearance": "light",
+  "draft": "",
+  "crop": [0, 0, 780, 1688],
+  "focus": [206, 546, 143, 46]
+}
