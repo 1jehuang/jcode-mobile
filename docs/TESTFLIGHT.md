@@ -6,9 +6,11 @@ tester access. Check App Store Connect for current availability and expiration.
 
 ## Build 1798251966, Simpler Settings and saved choices, December 26, 2026 (UTC)
 
-- **Signed for internal testing.**
+- **Internal only.** At 02:55:06 UTC App Store Connect showed iOS 1.0 build `cd25a23a-2c5f-48c5-b183-0cfd9510ddcc` as `VALID`, unexpired and `IN_BETA_TESTING` internally. One internal group and no external groups. External state `READY_FOR_BETA_SUBMISSION`, automatic notification enabled. Upload `COMPLETE`.
 - Signed Mobile `1580e0477ab6cf1fe7f65f68e19ebeb9e93190b3`. Jcode `d4618a93b52ebd910fe4981b3228becc01c661d9`. JcodeTestFlightOrdinal `128`. IPA SHA-256 `d98fb7fdb964799c8a1087d51bfd945c63afe07e6be92ae8dc2171c45d19d663`. Source SHA-256 `820b17bca3c4d6b575880810e9ff5c612528bea978f3aaee75352ebe91c8c5c5`.
 - Verified the archived sources and all four signed arm64 binaries. Hosted workspace: 1,693 passed, 25 ignored. Clippy passed with warnings. The phone tests cover saved folder and tab choices, keyboard and draft retention, gesture guidance, optional device access, account controls and confirmation before clearing a Cloud chat. No physical iPhone test.
+- Replayed eight full-phone Linux GPUI comparisons against #127: the Settings overview, all four expanded sections, saved choices and both stages of clearing a chat. The same saved folder and Last on phone preference survived the upgrade unchanged. The staged four-note bundle matched the reviewed files, SHA-256 `75aa86ddcca883595a851dd1ef9eeb3aa125598d798bbf0747d3fe1255d8b981`.
+- At 02:55:08 UTC the watcher announced the build internally in Discord message `1586215762656362608`. Verified all four notes, eight captions and the SHA-256 of all eight downloaded PNGs. No join link was present.
 
 ## Build 1798250838, Common folders on a new tab, December 26, 2026 (UTC)
 
