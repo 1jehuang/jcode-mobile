@@ -7,10 +7,31 @@ use std::{env, thread};
 const TOKEN: &str = "idle-review-fixture";
 const CHILD: &str = "JCODE_IDLE_REVIEW_CHILD";
 
+enum Scenario<'a> {
+    Paused,
+    Computer(&'a [&'a str]),
+    Voice,
+}
+
+fn wait_for_poll(view: &gpui::Entity<MobileApp>, tab: u64, cx: &mut gpui::VisualTestContext) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        cx.dispatcher.run_until_parked();
+        if view.read_with(cx, |app, _| {
+            let native = &app.synced.chats[&tab].native;
+            app.session.phase == ConnectionPhase::Connected && native.verified.is_some() && !native.refreshing
+        }) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "loopback poll did not settle");
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
 #[gpui::test]
 fn live_idle_unknown_outcome_never_posts(cx: &mut gpui::TestAppContext) {
     if env::var(CHILD).as_deref() != Ok("1") {
-        return serve_fixture("live_idle_unknown_outcome_never_posts", &[]);
+        return serve_fixture("live_idle_unknown_outcome_never_posts", Scenario::Paused);
     }
     let account = continuity::install_test_loopback().unwrap();
     assert!(account.api_key == TOKEN && continuity::eligible(&account));
@@ -28,17 +49,7 @@ fn live_idle_unknown_outcome_never_posts(cx: &mut gpui::TestAppContext) {
         app.send_draft(cx); // No authority yet, even with a live catalog row.
         app.active_tab
     });
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        cx.dispatcher.run_until_parked();
-        if view.read_with(cx, |app, _| {
-            app.session.phase == ConnectionPhase::Connected && !app.synced.chats[&tab].native.refreshing
-        }) {
-            break;
-        }
-        assert!(Instant::now() < deadline, "idle poll did not settle");
-        thread::sleep(Duration::from_millis(1));
-    }
+    wait_for_poll(&view, tab, cx);
     let photo = SessionImage::new("image/jpeg", vec![1]);
     view.update(cx, |app, cx| {
         app.attach.pending.push(photo.clone());
@@ -54,6 +65,54 @@ fn live_idle_unknown_outcome_never_posts(cx: &mut gpui::TestAppContext) {
         assert_eq!(app.attach.pending, [photo]);
         assert!(!app.pending_computer_delivery(tab) && !app.local_transfer_in_flight(SID));
         assert!(app.synced.chats[&tab].native.posted.is_empty());
+        assert_eq!(app.debug_share_probe.submitted_count, 0);
+        app.offline = true;
+        app.auth_generation += 1;
+    });
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.dispatcher.run_until_parked();
+    cx.executor().forbid_parking();
+}
+
+#[gpui::test]
+fn serverless_voice_posts_once_after_active_turn(cx: &mut gpui::TestAppContext) {
+    if env::var(CHILD).as_deref() != Ok("1") {
+        return serve_fixture("serverless_voice_posts_once_after_active_turn", Scenario::Voice);
+    }
+    let account = continuity::install_test_loopback().unwrap();
+    cx.executor().allow_parking();
+    let (view, cx) = mount(cx);
+    let tab = view.update(cx, |app, cx| {
+        app.account = Some(account.clone());
+        app.open_local_chat(row(), Some(DRAFT.into()), cx);
+        let tab = app.active_tab;
+        app.offline = false;
+        relay(app, tab, row(), "prior");
+        let read = app.begin_native_read(tab, &account).unwrap();
+        app.finish_native_read(tab, read.fetch(&account), cx);
+        assert_eq!(app.native_status_for(&app.session), Some(Status::Working));
+        assert!(app.send_local_voice("  voice follow-up\n", &[], cx));
+        tab
+    });
+    cx.run_until_parked();
+    view.update(cx, |app, cx| {
+        let native = &app.synced.chats[&tab].native;
+        assert!(native.posted.is_empty() && native.delivery.is_none());
+        assert_eq!(native.voice_queue.len(), 1);
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+        // Only the exact commit of TURN releases the queued transcript.
+        let read = app.begin_native_read(tab, &account).unwrap();
+        app.finish_native_read(tab, read.fetch(&account), cx);
+    });
+    wait_for_poll(&view, tab, cx);
+    view.update(cx, |app, cx| {
+        let native = &app.synced.chats[&tab].native;
+        assert_eq!(app.native_status_for(&app.session), Some(Status::Confirming));
+        let [turn] = &native.posted[..] else { panic!("expected exactly one native turn") };
+        assert!(matches!(&native.delivery, Some(Delivery::Accepted(id)) if id == turn));
+        assert!(native.voice_queue.is_empty());
+        assert_eq!(app.composer.read(cx).text(), DRAFT);
+        assert!(!app.synced.chats[&tab].outbox.retained());
         assert_eq!(app.debug_share_probe.submitted_count, 0);
         app.offline = true;
         app.auth_generation += 1;
@@ -91,7 +150,8 @@ fn send_first(
 fn live_computer_sends_q2_after_acceptance(cx: &mut gpui::TestAppContext) {
     let cases = ["pending", "busy", "active", "pickup", "later", "empty"];
     if env::var(CHILD).as_deref() != Ok("1") {
-        return serve_fixture("live_computer_sends_q2_after_acceptance", &[REV, TURN].repeat(cases.len()));
+        let replies = [REV, TURN].repeat(cases.len());
+        return serve_fixture("live_computer_sends_q2_after_acceptance", Scenario::Computer(&replies));
     }
     let account = continuity::install_test_loopback().unwrap();
     for case in cases {
@@ -157,7 +217,7 @@ fn live_computer_holds_q2_on_handoff_or_uncertainty(cx: &mut gpui::TestAppContex
     let cases = ["host", "runtime", "presence", "missing", "expired", "hosted", "tool", "uncertain"];
     if env::var(CHILD).as_deref() != Ok("1") {
         let replies = cases.map(|case| if case == "uncertain" { "invalid" } else { REV });
-        return serve_fixture("live_computer_holds_q2_on_handoff_or_uncertainty", &replies);
+        return serve_fixture("live_computer_holds_q2_on_handoff_or_uncertainty", Scenario::Computer(&replies));
     }
     let account = continuity::install_test_loopback().unwrap();
     for case in cases {
@@ -227,7 +287,7 @@ fn live_computer_holds_q2_on_handoff_or_uncertainty(cx: &mut gpui::TestAppContex
 }
 
 // The hook pins ports in a OnceLock. Confine it and all environment changes to one child.
-fn serve_fixture(test: &str, replies: &[&str]) {
+fn serve_fixture(test: &str, scenario: Scenario<'_>) {
     struct Fixture(std::process::Child);
     impl Drop for Fixture {
         fn drop(&mut self) {
@@ -247,6 +307,9 @@ fn serve_fixture(test: &str, replies: &[&str]) {
         .env("JCODE_CONTINUITY_RELAY_PORT", &port).env("JCODE_CONTINUITY_GATEWAY_PORT", &port)
         .spawn().unwrap());
     let deadline = Instant::now() + Duration::from_secs(10);
+    let voice = matches!(scenario, Scenario::Voice);
+    let grant = if voice { "voice-grant" } else { "view-only" };
+    let replies = if let Scenario::Computer(replies) = scenario { replies } else { &[] };
     let mut checked = false;
     let mut posts = 0;
     while child.0.try_wait().unwrap().is_none() {
@@ -266,10 +329,23 @@ fn serve_fixture(test: &str, replies: &[&str]) {
         let request = lines[0].strip_suffix(" HTTP/1.1").unwrap();
         let header = |name: &str| lines.iter().filter_map(|s| s.split_once(':'))
             .find_map(|(k, v)| k.eq_ignore_ascii_case(name).then(|| v.trim()));
-        let body = if request == "POST /v1/mobile/commands" {
-            assert_eq!(header("authorization").and_then(|v| v.strip_prefix("Bearer ")), Some(TOKEN));
+        let payload = || -> serde_json::Value {
             let size = header("content-length").unwrap().parse().unwrap();
-            let prompt: serde_json::Value = serde_json::from_reader(input.take(size)).unwrap();
+            serde_json::from_reader(input.take(size)).unwrap()
+        };
+        let body = if voice && request == "POST /v1/mobile/native-turn" {
+            assert_eq!(posts, 0, "duplicate native POST");
+            assert_eq!(header("authorization").and_then(|v| v.strip_prefix("Bearer ")), Some(TOKEN));
+            assert_eq!(header("x-jcode-tenant-grant"), Some(grant));
+            assert_eq!(payload(), json!({"session_id":SID,"revision":TURN,"content":"voice follow-up"}));
+            let turn = header("x-jcode-turn-id").unwrap();
+            assert_ne!(turn, TURN);
+            posts += 1;
+            json!({"session_id":SID,"tenant_id":"fixture","turn_id":turn})
+        } else if request == "POST /v1/mobile/commands" {
+            assert!(!voice, "voice must not fall back to the computer");
+            assert_eq!(header("authorization").and_then(|v| v.strip_prefix("Bearer ")), Some(TOKEN));
+            let prompt = payload();
             let id = replies[posts];
             if id == TURN {
                 assert_eq!(prompt, json!({"kind":"message","session_id":SID,"text":"second",
@@ -282,29 +358,39 @@ fn serve_fixture(test: &str, replies: &[&str]) {
         } else if request.starts_with(&format!("GET /v1/mobile/sessions/{SID}?")) {
             assert_eq!(header("authorization").and_then(|v| v.strip_prefix("Bearer ")), Some(TOKEN));
             json!({"session":{"session_id":SID,"source":"local","runtime":"serverless","host":"desk",
-                "live":true,"busy":false,"pending_delivery":false,"message_count":2}, "more":false,
+                "live":!voice,"busy":false,"pending_delivery":false,"message_count":2}, "more":false,
                 "messages":[{"seq":1,"role":"user","text":"prior"},{"seq":2,"role":"assistant","text":"checking"}]})
+        } else if voice && request == "GET /v1/cloud/execution" {
+            json!({"enabled":true})
         } else if request == "GET /health" {
             json!({"ok":true,"capabilities":["native.continuity.v1"]})
         } else if request == "POST /v1/auth/exchange" {
-            let size = header("content-length").unwrap().parse().unwrap();
-            let auth: serde_json::Value = serde_json::from_reader(input.take(size)).unwrap();
-            assert_eq!(auth, json!({"account_token":TOKEN,"provider":"anthropic","credentials":{}}));
-            json!({"tenant_id":"fixture","provider":"anthropic","grant":"view-only","expires_in":3600,
-                "imported_providers":0,"stored_providers":[]})
+            assert_eq!(payload(), json!({"account_token":TOKEN,"provider":"anthropic","credentials":{}}));
+            let stored = if voice { json!(["anthropic"]) } else { json!([]) };
+            json!({"tenant_id":"fixture","provider":"anthropic","grant":grant,"expires_in":3600,
+                "imported_providers":0,"stored_providers":stored})
         } else if request == format!("GET /v1/sessions/{SID}/continuity") {
-            assert_eq!(header("x-jcode-tenant-grant"), Some("view-only"));
+            assert_eq!(header("x-jcode-tenant-grant"), Some(grant));
             assert_eq!(header("x-jcode-continuity-view"), Some("mobile"));
+            let working = !checked;
             checked = true;
-            json!({"session_id":SID,"tenant_id":"fixture","state":"blocked","reason":"unknown_outcome",
-                "revision":REV,"failed_turn_id":TURN})
+            if voice {
+                // Keep returning the parent after acceptance so the exact receipt must survive polling.
+                json!({"session_id":SID,"tenant_id":"fixture","provider":"anthropic",
+                    "state":if working { "active" } else { "ready" }, "active_turn_id":working.then_some(TURN),
+                    "revision":if working { REV } else { TURN }, "history":{"ev":"history","session_id":SID,
+                    "messages":[{"role":"user","content":"prior"}]}})
+            } else {
+                json!({"session_id":SID,"tenant_id":"fixture","state":"blocked","reason":"unknown_outcome",
+                    "revision":REV,"failed_turn_id":TURN})
+            }
         } else {
-            panic!("unexpected request in paused chat: {request}");
+            panic!("unexpected request in {test}: {request}");
         }.to_string();
-        let status = if request == "POST /v1/mobile/commands" { "202 Accepted" } else { "200 OK" };
+        let status = if request.starts_with("POST /v1/mobile/") { "202 Accepted" } else { "200 OK" };
         write!(socket, "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
     }
     assert!(child.0.wait().unwrap().success());
-    assert_eq!(posts, replies.len());
+    assert_eq!(posts, replies.len() + usize::from(voice));
     assert_eq!(checked, replies.is_empty());
 }
