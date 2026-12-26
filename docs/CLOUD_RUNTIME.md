@@ -28,6 +28,14 @@ pool priorities and cached availability. It saves that choice and returns it
 on creation and runtime checks. If it differs from the discovery grant, the
 phone gets a matching grant for the same tenant **before** posting the first
 prompt. This never retries a failed prompt or changes an existing chat's model.
+
+When you skip the repo picker, the new Direct Cloud chat uses the selected
+provider's current gateway default. Before the first send, `get_runtime_info`
+and `list_models` report the same model the gateway will request. The phone
+does not send `set_model` to confirm it: that would turn the default into an
+explicit choice and disable automatic model fallback. If the provider serves
+a fallback, the composer shows the model that answered.
+
 On sign-in, foreground and after a new direct attachment, Mobile can prepare
 one health check and authorization for the next blank tab. Preparation first
 requires positive enrollment. It never opens a session or starts a machine.
