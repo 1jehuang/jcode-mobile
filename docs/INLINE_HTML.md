@@ -96,6 +96,22 @@ A separate repository makes sense when another product needs the component
 or it needs independent releases. A future agent-controlled browser can be a
 browser provider. That is a separate decision from rendering tool results.
 
+## Keeping previews aligned while scrolling
+
+The transcript owns motion. Each paint sends the document frame and its
+visible clip together. The browser keeps its full viewport as the clip changes.
+On iOS the bridge applies geometry before the display-link callback returns.
+GPUI presents Metal in the same Core Animation transaction as the UIKit
+subviews, including the frame that removes the last one. WebView creation
+can wait until after paint. On Android 14 and newer, the child window must
+not animate its own moves on top of the transcript scroll.
+
+For a device check, scroll slowly past a live card, reverse direction while
+it is clipped, then flick it past both edges. The content should stay attached
+to the header and neighboring text. Check a button and a horizontal slider,
+then scroll inside an overflowing page. Host layout tests alone cannot see
+a late native overlay.
+
 ## Verification
 
 - `justrust test --locked -p jcode-mobile --lib inline_html` checks the real

@@ -186,12 +186,51 @@ struct HTMLSurfaceItem: Decodable {
     }
 }
 
+// GPUI paints on the main thread and presents Metal in the same display-link
+// callback. Posting moves to the next main-queue turn can miss that frame.
+// Serialize decode and enqueue (including off-main callers), then apply on
+// main without holding the lock across UIKit or a callback into Rust.
+final class HTMLSurfaceUpdates: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pending: [@MainActor @Sendable () -> Void] = []
+    @MainActor private var applying = false
+
+    func submit(_ bytes: UnsafePointer<UInt8>?, _ length: Int,
+                _ apply: @escaping @MainActor @Sendable ([HTMLSurfaceItem]) -> Void) -> Int32 {
+        let valid = lock.withLock {
+            let items = HTMLSurfaceItem.decode(bytes, length)
+            pending.append { apply(items ?? []) }
+            return items != nil
+        }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { drain() }
+        } else {
+            DispatchQueue.main.async { self.drain() }
+        }
+        return valid ? 1 : 0
+    }
+
+    @MainActor private func drain() {
+        guard !applying else { return }
+        applying = true
+        defer { applying = false }
+        while true {
+            let batch = lock.withLock {
+                defer { pending = [] }
+                return pending
+            }
+            if batch.isEmpty { return }
+            for update in batch { update() }
+        }
+    }
+}
+
 #if canImport(UIKit) && canImport(WebKit)
 import UIKit
 import WebKit
 
 public typealias HTMLFrame = @convention(c) (UInt64, UnsafePointer<UInt8>?, Int) -> Void
-public typealias HTMLSurfaceEvent = @convention(c) (UInt64, Int32, Float, Float) -> Void
+public typealias HTMLSurfaceEvent = @Sendable @convention(c) (UInt64, Int32, Float, Float) -> Void
 
 @_cdecl("jcode_inline_html_v1")
 public func jcodeInlineHTML(_ id: UInt64, _ bytes: UnsafePointer<UInt8>?, _ length: Int,
@@ -203,17 +242,13 @@ public func jcodeInlineHTML(_ id: UInt64, _ bytes: UnsafePointer<UInt8>?, _ leng
     return 1
 }
 
-// Serialize the copy/decode as well as the enqueue. A tiny position update or
-// clear must never overtake its large insertion, even across calling threads.
-private let surfaceUpdates = DispatchQueue(label: "sh.jcode.mobile.inline-html")
+private let surfaceUpdates = HTMLSurfaceUpdates()
 
 @_cdecl("jcode_inline_surfaces_v1")
 public func jcodeInlineSurfaces(_ bytes: UnsafePointer<UInt8>?, _ length: Int,
                                 _ event: @escaping HTMLSurfaceEvent) -> Int32 {
-    surfaceUpdates.sync {
-        let items = HTMLSurfaceItem.decode(bytes, length)
-        DispatchQueue.main.async { LiveHTML.apply(items ?? [], event) }
-        return items == nil ? 0 : 1
+    surfaceUpdates.submit(bytes, length) { items in
+        UIView.performWithoutAnimation { LiveHTML.apply(items, event) }
     }
 }
 
@@ -475,13 +510,18 @@ private final class LiveHTML: UIView, UIGestureRecognizerDelegate {
         }
         timeout = watchdog
         DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: watchdog)
-        if !compiling, let source = item.source { start(source.policy()) }
+        // Only geometry belongs on the paint path. Even cached rules can
+        // construct a WebView, so wait until after this frame to start it.
+        if !compiling, let policy = item.source?.policy() {
+            compiling = true
+            DispatchQueue.main.async { [weak self] in self?.start(policy) }
+        }
     }
 
     private func start(_ policy: HTMLPolicy) {
         // The rules may still be compiling when the user scrolls past a card.
         // Keep its document on the card, not in the shared callback queue.
-        compiling = true
+        guard Self.mounted[id] === self else { return }
         PreviewWebView.withRules(policy) { [weak self] rules in
             guard let self, Self.mounted[self.id] === self else { return }
             self.compiling = false

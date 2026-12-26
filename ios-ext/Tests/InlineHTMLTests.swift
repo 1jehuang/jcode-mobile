@@ -152,7 +152,43 @@ struct InlineHTMLTests {
         precondition(item("[0,0,10,10]", clip: "[0,0,-1,1]").updating(pending) == nil)
     }
 
+    // GPUI presents Metal before its display-link callback returns. No run-loop
+    // turn separates sending a batch from sampling the overlay for that frame.
+    @MainActor static func presentationOrder() {
+        let updates = HTMLSurfaceUpdates()
+        var placed: [CGFloat] = []
+        var card: HTMLSurfaceItem?
+        let apply: @MainActor @Sendable ([HTMLSurfaceItem]) -> Void = { items in
+            guard let item = items.first else { card = nil; placed.append(-1); return }
+            card = item.updating(card)!
+            precondition(card?.source?.document == "keep")
+            let layout = card!.layout(in: CGRect(x: 0, y: 0, width: 390, height: 844))!
+            precondition(layout.visible.minY == max(90, layout.body.minY))
+            placed.append(layout.body.minY)
+        }
+        @Sendable func send(_ json: String) -> Int32 {
+            Array(json.utf8).withUnsafeBufferPointer { updates.submit($0.baseAddress, $0.count, apply) }
+        }
+        // A worker can finish decoding an insertion before main gets to drain it.
+        // A same-frame move must not skip that insertion or be replayed behind it.
+        let queued = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            precondition(send(#"[{"id":1,"frame":[0,96,320,260],"clip":[0,90,390,600],"source":{"title":"Card","document":"keep"}}]"#) == 1)
+            queued.signal()
+        }
+        precondition(queued.wait(timeout: .now() + 5) == .success)
+        var expected: [CGFloat] = [96]
+        for y: CGFloat in [93.5, 90, 89.75, 84, 87.25, 92] {
+            precondition(send(#"[{"id":1,"frame":[0,\#(y),320,260],"clip":[0,90,390,600]}]"#) == 1)
+            expected.append(y)
+            precondition(placed == expected, "Overlay not ready for Metal presentation: \(placed) vs \(expected)")
+        }
+        precondition(send("[]") == 1 && card == nil && placed == expected + [-1])
+        precondition(send("{bad") == 0 && placed == expected + [-1, -1])
+    }
+
     static func main() {
+        presentationOrder()
         policies()
         actions()
         deferredMounts()
