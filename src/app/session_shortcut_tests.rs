@@ -166,8 +166,8 @@ fn inventory_repo_reuses_editor_and_retires_cloud_sends(cx: &mut TestAppContext)
         app.pump(tab, rx, cx);
         app.waking_draft = Some(("empty-cloud".into(), DRAFT.into(), vec![image]));
         app.auto_send = Some("external Cloud request".into());
-        app.start_in_computer_repo(&source, cx);
-        app.start_in_computer_repo(&source, cx);
+        app.start_in_computer(&source, SessionShortcut::Repo, cx);
+        app.start_in_computer(&source, SessionShortcut::Repo, cx);
         assert_eq!(app.tab_order, [tab]);
         assert_eq!(app.session.computer_draft.as_deref(), Some("laptop"));
         assert!(app.auto_send.is_none() && app.waking_draft.is_none());
@@ -223,7 +223,7 @@ fn open_repo_source_keeps_its_chat_and_does_not_steal_focus(cx: &mut TestAppCont
         app.focus_tab(0, cx);
         app.session.transcript.clear();
         app.offline = false;
-        app.start_in_computer_repo(&source, cx);
+        app.start_in_computer(&source, SessionShortcut::Repo, cx);
     });
     cx.dispatcher.run_until_parked();
     cx.update(|window, cx| view.update(cx, |app, cx| {
@@ -257,7 +257,7 @@ fn recalled_clip_cannot_be_replaced_by_a_computer_repo_start(cx: &mut TestAppCon
         let source = repo_editor(app, "http://127.0.0.1:1/v1".into());
         let clip = SessionImage::new("video/webm", vec![0x1a, 0x45, 0xdf, 0xa3]);
         assert!(app.session.stage_recalled_prompt(String::new(), vec![clip.clone()]));
-        app.start_in_computer_repo(&source, cx);
+        app.start_in_computer(&source, SessionShortcut::Repo, cx);
         app.offline = true;
         assert_eq!(app.session.session_id.as_deref(), Some("empty-cloud"));
         assert_eq!(app.session.take_recalled_prompt(), Some((String::new(), vec![clip])));
@@ -268,7 +268,7 @@ fn recalled_clip_cannot_be_replaced_by_a_computer_repo_start(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn repo_requires_a_current_named_source_and_empty_cloud_editor(cx: &mut TestAppContext) {
+fn in_place_start_requires_a_current_named_source_and_empty_cloud_editor(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx);
     view.update(cx, |app, cx| {
         let source = repo_editor(app, "http://127.0.0.1:1/v1".into());
@@ -288,13 +288,22 @@ fn repo_requires_a_current_named_source_and_empty_cloud_editor(cx: &mut TestAppC
                 app.synced.sessions.insert(0, source.clone());
             }
             let choice = if matches!(case, "hostless" | "no cwd") { &row } else { &source };
-            assert!(!app.computer_repo_current(choice), "{case}");
-            app.start_in_computer_repo(choice, cx);
+            assert!(!app.computer_start_current(choice, SessionShortcut::Repo), "{case}");
+            app.start_in_computer(choice, SessionShortcut::Repo, cx);
+            let home_allowed = matches!(case, "cwd" | "no cwd");
+            assert_eq!(app.computer_start_current(choice, SessionShortcut::Home), home_allowed, "{case}");
+            if !home_allowed {
+                app.start_in_computer(choice, SessionShortcut::Home, cx);
+            }
             assert_eq!(app.session.session_id.as_deref(), Some("empty-cloud"), "{case}");
         }
         app.synced.sessions = vec![source.clone()];
+        assert!(!app.computer_start_current(&source, SessionShortcut::Fork));
+        app.start_in_computer(&source, SessionShortcut::Fork, cx);
+        assert_eq!(app.session.session_id.as_deref(), Some("empty-cloud"));
         app.session.transcript.push(entry(1, Role::User, "Already sent"));
-        app.start_in_computer_repo(&source, cx);
+        app.start_in_computer(&source, SessionShortcut::Home, cx);
+        app.start_in_computer(&source, SessionShortcut::Repo, cx);
         assert_eq!(app.session.transcript[0].text, "Already sent");
         assert_eq!(app.composer.read(cx).text(), DRAFT);
         assert_eq!(app.attach.pending.len(), 1);
@@ -303,9 +312,9 @@ fn repo_requires_a_current_named_source_and_empty_cloud_editor(cx: &mut TestAppC
 }
 
 #[gpui::test]
-fn stale_repo_start_cannot_bind_or_resend_a_draft(cx: &mut TestAppContext) {
+fn stale_computer_start_cannot_bind_or_resend_a_draft(cx: &mut TestAppContext) {
     for case in [
-        "moved", "host", "revoked", "gone", "wrong host", "not new", "known",
+        "moved", "host", "revoked", "home revoked", "gone", "wrong host", "not new", "known",
         "failed", "lost response", "replaced", "closed", "login",
     ] {
         let (view, cx) = setup(cx);
@@ -318,15 +327,24 @@ fn stale_repo_start_cannot_bind_or_resend_a_draft(cx: &mut TestAppContext) {
             _ => &[Running],
         };
         let child = if case == "not new" { "parent" } else { "fresh" };
-        let (base, server) = api("local_repo", child, reads);
+        let home = case == "home revoked";
+        let (base, server) = api(if home { "local_home" } else { "local_repo" }, child, reads);
         view.update(cx, |app, cx| {
-            let source = repo_editor(app, base);
+            let mut source = repo_editor(app, base);
+            if home {
+                source.cwd = None;
+                app.synced.sessions[0].cwd = None;
+                app.start_in_computer(&source, SessionShortcut::Home, cx);
+                assert_eq!(app.session.selected_repo.as_deref(), Some("~"));
+                assert!(app.session.working_dir.is_none());
+                return;
+            }
             if case == "known" {
                 let mut known = source.clone();
                 known.session_id = child.into();
                 app.synced.sessions.push(known);
             }
-            app.start_in_computer_repo(&source, cx);
+            app.start_in_computer(&source, SessionShortcut::Repo, cx);
         });
         cx.dispatcher.run_until_parked();
         view.update(cx, |app, cx| {
@@ -334,7 +352,7 @@ fn stale_repo_start_cannot_bind_or_resend_a_draft(cx: &mut TestAppContext) {
             match case {
                 "moved" => app.synced.sessions[0].cwd = Some("/other".into()),
                 "host" => app.synced.sessions[0].host = Some("other".into()),
-                "revoked" => app.synced.sessions[0].context = None,
+                "revoked" | "home revoked" => app.synced.sessions[0].context = None,
                 "gone" => app.synced.sessions.clear(),
                 "replaced" => {
                     app.session = Default::default();

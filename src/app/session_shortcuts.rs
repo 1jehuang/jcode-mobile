@@ -1,4 +1,4 @@
-//! Hold menus and map gaps insert beside the source. Repo suggestions reuse
+//! Hold menus and map gaps insert beside the source. Computer suggestions reuse
 //! the current empty editor. Loss of a computer heartbeat must never turn a
 //! queued tap into a Cloud request (or vice versa).
 use super::*;
@@ -240,7 +240,7 @@ impl MobileApp {
             Target::Unavailable => return,
             Target::Computer(_) => {
                 if let Some(source) = self.computer_session(tab).cloned() {
-                    self.start_computer_session(source, Some(shortcut.clone()), cx);
+                    self.start_computer_session(source, shortcut.action, Some(shortcut.clone()), cx);
                 }
             }
             Target::CloudFork => self.fork_tab(tab, cx),
@@ -299,11 +299,20 @@ impl MobileApp {
 
     /// A suggestion can come from the inventory or an open chat. If both
     /// report the source, never guess between conflicting destinations.
-    pub(in crate::app) fn computer_repo_current(&self, source: &SyncedSession) -> bool {
+    pub(in crate::app) fn computer_start_current(
+        &self,
+        source: &SyncedSession,
+        action: SessionShortcut,
+    ) -> bool {
+        let needs_cwd = match action {
+            SessionShortcut::Repo => true,
+            SessionShortcut::Home => false,
+            SessionShortcut::Fork => return false,
+        };
         if !source.supports_session_actions()
             || source.session_id.trim().is_empty()
             || clean(source.host.as_deref()).is_none()
-            || clean(source.cwd.as_deref()).is_none()
+            || (needs_cwd && clean(source.cwd.as_deref()).is_none())
         {
             return false;
         }
@@ -318,7 +327,7 @@ impl MobileApp {
             }
             if !row.supports_session_actions()
                 || row.host != source.host
-                || row.cwd != source.cwd
+                || (needs_cwd && row.cwd != source.cwd)
                 || tab.is_some_and(|tab| {
                     self.tab_session(tab).and_then(|s| s.session_id.as_ref()) != Some(&row.session_id)
                 })
@@ -330,9 +339,10 @@ impl MobileApp {
         found
     }
 
-    pub(in crate::app) fn start_in_computer_repo(
+    pub(in crate::app) fn start_in_computer(
         &mut self,
         source: &SyncedSession,
+        action: SessionShortcut,
         cx: &mut Context<Self>,
     ) {
         if self.is_local_chat()
@@ -344,25 +354,25 @@ impl MobileApp {
         }
         if self.session.owns_recall() {
             self.toast("Restore your message or open a new tab first.");
-        } else if self.computer_repo_current(source) {
-            self.start_computer_session(source.clone(), None, cx);
+        } else if self.computer_start_current(source, action) {
+            self.start_computer_session(source.clone(), action, None, cx);
         } else {
-            self.toast("Session changed. Choose a repo again.");
+            self.toast("Session changed. Choose a destination again.");
         }
         cx.notify();
     }
 
-    /// Hold and map actions insert a neighbor. An empty-editor repo choice
+    /// Hold and map actions insert a neighbor. An empty-editor choice
     /// already owns its destination tab, composer and pending attachments.
     fn start_computer_session(
         &mut self,
         source: SyncedSession,
+        action: SessionShortcut,
         after: Option<Shortcut>,
         cx: &mut Context<Self>,
     ) {
         let started = Instant::now();
         let generation = self.auth_generation;
-        let action = after.as_ref().map_or(SessionShortcut::Repo, |s| s.action);
         let Some(account) = self.account.clone() else {
             return;
         };
@@ -407,6 +417,9 @@ impl MobileApp {
             // Show what was tapped, without giving this tab the source's
             // working directory, Git state, model, ID or sending authority.
             self.session.selected_repo = crate::app::session_facts::repo(source.cwd.as_deref());
+        } else if after.is_none() && action == SessionShortcut::Home {
+            // Leave the picker without treating the source cwd as home.
+            self.session.selected_repo = Some("~".into());
         }
         self.session.computer_draft = Some(machine.clone());
         self.session.session_title = Some(format!("Starting on {machine}…"));
@@ -433,7 +446,7 @@ impl MobileApp {
                     return false;
                 }
                 let Some(shortcut) = &after else {
-                    return app.computer_repo_current(&source);
+                    return app.computer_start_current(&source, action);
                 };
                 // A parked chat may have no transcript poll. A newer
                 // inventory can still withdraw its receiver or capability.
