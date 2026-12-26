@@ -1,6 +1,8 @@
 use super::*;
 use crate::{ServingRoute, SessionApiCost, SessionState};
 
+mod selection;
+
 fn opened(s: &Server) {
     s.login();
     s.attach(None);
@@ -8,6 +10,10 @@ fn opened(s: &Server) {
         "event":runtime(), "provider":"anthropic", "auth_method":"api_key",
         "served_model":"claude-live", "session_api_cost":{"nanos":"2500000"}
     }));
+    initial_reads(s);
+}
+
+fn initial_reads(s: &Server) {
     for _ in 0..3 {
         let rpc = s.expect("/v1/mobile/cloud");
         let event = match rpc.body["req"].as_str().unwrap() {
@@ -67,6 +73,7 @@ fn metadata_only_stream_and_recovery_replace_exact_session_cost_without_rebillin
         ServingRoute {
             provider: Some("anthropic"),
             auth_method: Some("api_key"),
+            selected_auth_method: None,
             model: Some("claude-live".into()),
             session_api_cost: Some(SessionApiCost {
                 nanos: 2_500_000,

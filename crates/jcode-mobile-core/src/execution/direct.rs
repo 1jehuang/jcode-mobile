@@ -114,7 +114,8 @@ struct State {
     environments_changed: bool,
     route: crate::ServingRoute,
     route_changed: bool,
-    selection: u64,
+    // Successful selections and newer runtime reads supersede older reads.
+    route_revision: u64,
     // Fence slow History replies against intervening local turns and reattachments.
     generation: u64,
 }
@@ -186,7 +187,7 @@ impl Direct {
             fork_source: gateway.fork_source.take(), active: None, generation: 0,
             history_joins: 0, remote_start: RemoteStart::Off,
             environments: None, environments_changed: false,
-            route: Default::default(), route_changed: false, selection: 0,
+            route: Default::default(), route_changed: false, route_revision: 0,
         };
         Self { link: Arc::new(Link { gateway, capabilities, state: Mutex::new(Some(state)) }), frames }
     }
@@ -384,9 +385,12 @@ impl Link {
     }
 
     fn snapshot(self: &Arc<Self>, frame: ClientFrame) -> Result<()> {
+        // Capture while the SDK writer is still ordered with sends and
+        // selections. The HTTP worker might not start until after either.
+        let stamp = self.route_stamp(&frame.request)?;
         let link = self.clone();
         std::thread::spawn(move || {
-            let event = link.metadata(&frame.request).unwrap_or_else(error_event);
+            let event = link.metadata_at(&frame.request, stamp).unwrap_or_else(error_event);
             let _ = link.send(ServerFrame::reply(frame.id, event));
         });
         Ok(())
@@ -431,7 +435,22 @@ impl Link {
         Ok(ApiEvent::Ok)
     }
 
+    fn route_stamp(&self, request: &ApiRequest) -> Result<Option<(u64, u64)>> {
+        let (ApiRequest::GetRuntimeInfo { session_id }
+            | ApiRequest::RuntimeCommand { session_id, command: RuntimeCommand::Info, .. }) = request
+        else { return Ok(None) };
+        self.state(|s| {
+            if s.attached.as_ref() != Some(session_id) || s.active.is_some() { return Ok(None); }
+            s.route_revision += 1;
+            Ok(Some((s.generation, s.route_revision)))
+        })
+    }
+
     fn metadata(self: &Arc<Self>, request: &ApiRequest) -> Result<ApiEvent> {
+        self.metadata_at(request, self.route_stamp(request)?)
+    }
+
+    fn metadata_at(self: &Arc<Self>, request: &ApiRequest, read_generation: Option<(u64, u64)>) -> Result<ApiEvent> {
         use ApiEvent as E;
         use ApiRequest as A;
         #[derive(Deserialize)]
@@ -475,9 +494,6 @@ impl Link {
             None
         };
         let passive = matches!(request, A::RuntimeCommand { command: RuntimeCommand::Info, .. });
-        let read_generation = if passive || matches!(request, A::GetRuntimeInfo { .. }) {
-            self.state(|s| Ok(s.active.is_none().then_some((s.generation, s.selection))))?
-        } else { None };
         if passive && read_generation.is_none() {
             return Ok(E::Ok);
         }
@@ -485,13 +501,34 @@ impl Link {
         let grant = if passive { self.state(|s| Ok(s.grant.header.clone()))? } else { self.grant(false)? };
         let response = self.gateway.agent.post(self.gateway.url("/v1/mobile/cloud"))
             .header(GRANT, grant).send_json(request).map_err(unreachable)?;
-        if passive && matches!(response.status().as_u16(), 400 | 405 | 422 | 501) {
-            return Err(Error::new(ErrorKind::Harness(ErrorCode::UnknownRequest), UNSUPPORTED));
+        let reply: Result<Reply> = if passive && matches!(response.status().as_u16(), 400 | 405 | 422 | 501) {
+            Err(Error::new(ErrorKind::Harness(ErrorCode::UnknownRequest), UNSUPPORTED))
+        } else {
+            read(response, 200, LIMIT)
+        };
+        let current_route = |s: &State| read_generation == Some((s.generation, s.route_revision))
+            && s.attached.as_ref() == requested;
+        // A legacy/malformed snapshot cannot confirm the old selection.
+        // Discard only this display hint, never another attachment's facts.
+        if read_generation.is_some() && !matches!(&reply,
+            Ok(Reply { event: E::RuntimeInfo { session_id, provider, .. }, .. })
+                if requested == Some(session_id) && provider.as_deref() == Some("serverless"))
+        {
+            self.state(|s| {
+                if current_route(s) { s.forget_selection(); }
+                Ok(())
+            })?;
         }
-        let reply: Reply = read(response, 200, LIMIT)?;
+        let reply = reply?;
         // Validate RPC type and session before exposing content to SDK errors,
         // the local transcript cache or an attached conversation's reducer.
         let mut event = reply.event;
+        // Only the scoped display projection may retain a selected method.
+        // Never leave a second, unfenced copy in SessionState.
+        let method = match &mut event {
+            E::RuntimeInfo { auth_method, .. } => auth_method.take(),
+            _ => None,
+        };
         match (request, &mut event) {
             (_, E::Error { code, .. }) => {
                 let message = match code {
@@ -515,7 +552,7 @@ impl Link {
                     // Never inherit the transient fork source's environments.
                     s.environments = reply.execution_environments;
                     s.environments_changed = s.environments.is_some();
-                    s.route = reply.serving.route(reply.provider, None, None, None);
+                    s.route = reply.serving.route(reply.provider, None, None, None, None);
                     s.route_changed = s.route != crate::ServingRoute::default();
                     s.provider = reply.provider.unwrap_or(s.grant.provider);
                     s.active = active.clone();
@@ -572,12 +609,17 @@ impl Link {
                 }
             }
             (A::GetRuntimeInfo { .. } | A::RuntimeCommand { command: RuntimeCommand::Info, .. },
-                E::RuntimeInfo { session_id, provider, model, auth_method, reasoning_effort, .. })
+                E::RuntimeInfo { session_id, provider, model, reasoning_effort, .. })
                 if requested == Some(session_id) && provider.as_deref() == Some("serverless") => {
                 self.state(|s| {
-                    if read_generation == Some((s.generation, s.selection)) && s.attached.as_ref() == Some(session_id) {
-                        let mut route = reply.serving.route(reply.provider, model.as_deref(), auth_method.as_deref(), reasoning_effort.clone());
-                        route.provider = route.provider.or(s.route.provider);
+                    if current_route(s) {
+                        let mut route = reply.serving.route(reply.provider, model.as_deref(), method.as_deref(),
+                            reasoning_effort.clone(), passive.then_some(&s.route));
+                        // An older gateway may name the provider only on
+                        // attach. This fallback cannot validate a selection.
+                        if s.route.model.is_none() || s.route.model == route.model {
+                            route.provider = route.provider.or(s.route.provider);
+                        }
                         s.set_route(route);
                         if let Some(rows) = reply.execution_environments { s.update_environments(rows); }
                     }
@@ -593,7 +635,11 @@ impl Link {
             | (A::RuntimeCommand { .. }, E::RuntimeCommandResult { session_id, command: RuntimeCommand::Usage, .. })
                 if requested == Some(session_id) => {}
             (A::SetModel { .. } | A::SetReasoningEffort { .. }, E::Ok) => {
-                self.state(|s| { s.selection += 1; Ok(()) })?;
+                self.state(|s| {
+                    s.route_revision += 1;
+                    s.forget_selection();
+                    Ok(())
+                })?;
             }
             (A::RenameSession { .. }, E::SessionRenamed { session_id, .. }) if requested == Some(session_id) => {
                 self.send(ServerFrame::event(event.clone()))?;
@@ -602,6 +648,7 @@ impl Link {
                 self.state(|s| {
                     s.generation += 1;
                     s.remote_start = RemoteStart::Off;
+                    s.forget_selection();
                     s.route.session_api_cost = None;
                     s.route_changed = true;
                     s.update_environments(Vec::new());

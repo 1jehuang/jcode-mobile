@@ -14,14 +14,14 @@ struct Labels<'a> {
     repo: String,
     model: String,
     provider: String,
-    method: &'static str,
+    method: Option<&'static str>,
 }
 
-fn method_label(method: Option<&str>) -> &'static str {
+fn method_label(method: Option<&str>) -> Option<&'static str> {
     match method {
-        Some("api_key") => "API key",
-        Some("oauth") => "OAuth",
-        _ => "Auth unknown",
+        Some("api_key") => Some("API key"),
+        Some("oauth") => Some("OAuth"),
+        _ => None,
     }
 }
 
@@ -34,6 +34,35 @@ fn provider_label(name: Option<&str>) -> String {
         | "Cursor" | "Bedrock" | "xAI" | "Jcode" => name,
         _ => String::new(),
     }
+}
+
+fn cloud_method(session: &SessionState) -> Option<&'static str> {
+    if session.phase != ConnectionPhase::Connected || clean(session.session_id.as_deref()).is_none() {
+        return None;
+    }
+    let route = session.serving_route.as_ref();
+    if session.cloud_workspace() == Workspace::Execution {
+        // Only the direct adapter knows whether a selection is still current.
+        // A model-only receipt can invalidate it, even on the same provider.
+        let route = route?;
+        return method_label(route.auth_method.or(route.selected_auth_method));
+    }
+    if let Some(route) = route {
+        if route.auth_method.is_some() {
+            return method_label(route.auth_method);
+        }
+        // A VM poll can omit auth. Keep an explicit RuntimeInfo/ModelInfo
+        // method only if both identities agree, never from a picker choice.
+        let model = clean(route.model.as_deref())?;
+        let provider = route.provider?;
+        if session.model_name.as_deref() != Some(model)
+            || !provider.eq_ignore_ascii_case(clean(session.provider_name.as_deref())?)
+            || provider_label(Some(provider)).is_empty()
+        {
+            return None;
+        }
+    }
+    method_label(session.auth_method.as_deref())
 }
 
 fn api_cost(session: &SessionState, computer: Option<&SyncedSession>) -> Option<SessionApiCost> {
@@ -94,11 +123,15 @@ impl<'a> Labels<'a> {
                 repo: session.selected_repo.clone().unwrap_or_default(),
                 model: String::new(),
                 provider: String::new(),
-                method: "",
+                method: None,
             };
         }
         if let Some(row) = computer {
-            let live = row.context.as_ref().filter(|_| row.can_message());
+            let live = row.context.as_ref().filter(|_| {
+                row.can_message() && !row.session_id.trim().is_empty()
+                    && session.session_id.as_ref() == Some(&row.session_id)
+                    && matches!(session.phase, ConnectionPhase::Connected | ConnectionPhase::Provisioning { .. })
+            });
             let place = Location::computer(row);
             let model = clean(live.and_then(|c| c.model.as_deref()))
                 .or_else(|| clean(row.model.as_deref()));
@@ -122,14 +155,13 @@ impl<'a> Labels<'a> {
         let route = session.serving_route.as_ref();
         let model = route.and_then(|r| r.model.as_deref()).or(session.model_name.as_deref());
         let provider = route.and_then(|r| r.provider).or(session.provider_name.as_deref());
-        let method = route.map_or(session.auth_method.as_deref(), |r| r.auth_method);
         Self {
             runtime: place.runtime,
             machine: place.machine,
             repo: place.repo.unwrap_or_else(|| "Choose folder".into()),
             model: pretty_model(clean(model)),
             provider: provider_label(provider),
-            method: method_label(method),
+            method: cloud_method(session),
         }
     }
 }
@@ -181,6 +213,7 @@ impl<'a> Line<'a> {
         facts: &'a Labels<'_>,
         failover: bool,
         show_route: bool,
+        method: Option<&'static str>,
         effort: Option<&'a str>,
         cells: usize,
     ) -> Self {
@@ -198,13 +231,7 @@ impl<'a> Line<'a> {
                 machine => machine.label(),
             },
             model: if show_route { &facts.model } else { "" },
-            // Saved history has no current serving account. Don't display a
-            // generic account control in place of the actual destination.
-            method: if show_route && facts.runtime != Some(Runtime::Synced) {
-                facts.method
-            } else {
-                ""
-            },
+            method: method.unwrap_or_default(),
             effort,
         };
         // As in the TUI, step down one fact at a time. Reserve useful prefixes
@@ -227,12 +254,8 @@ impl<'a> Line<'a> {
         if crowded(&line) && line.model == "Choose model" {
             line.model = "Model";
         }
-        if crowded(&line) {
-            line.method = match line.method {
-                "Auth unknown" => "Auth ?",
-                "API key" => "API",
-                other => other,
-            };
+        if crowded(&line) && line.method == "API key" {
+            line.method = "API";
         }
         if crowded(&line) {
             line.effort = effort.map(|e| match e {
@@ -328,6 +351,7 @@ impl MobileApp {
         // At the largest sizes keep one useful model target rather than
         // squeezing the model and method into two separate ellipses.
         let combined = show_route && activity.is_some() && pair_room - activity_min < 7. * cell + gap;
+        let method = facts.method.filter(|_| show_route && !saved && !combined);
         let show_provider = (show_route || hosted && !self.keyboard_up)
             && !saved && !facts.provider.is_empty() && room >= 25.;
         let effort = session.serving_route.as_ref().and_then(|r| r.reasoning_effort.as_deref())
@@ -337,18 +361,18 @@ impl MobileApp {
         let fields = usize::from(show_machine)
             + usize::from(show_route)
             + usize::from(show_provider)
-            + usize::from(show_route && !saved && !combined)
+            + usize::from(method.is_some())
             + usize::from(show_effort);
         let gaps = (fields + usize::from(activity.is_some()) + usize::from(facts.runtime.is_some() || failover)).saturating_sub(1);
         let width = (available - cost_room - gap * gaps as f32).max(0.);
-        let mut line = Line::fit(
+        let line = Line::fit(
             &facts,
             failover,
             show_route,
+            method,
             effort.filter(|_| show_effort),
             (((width - activity_min) / cell) as usize).saturating_sub(if show_provider { facts.provider.len() } else { 0 }),
         );
-        if combined { line.method = ""; }
         // Leave the destination intact. In extreme widths even minimum tap
         // widths must yield, rather than pushing a neighbor off the screen.
         let remaining = width - line.runtime.map_or(0., |rt| match rt {
@@ -424,10 +448,9 @@ impl MobileApp {
                 CLOUD_DETAIL.to_owned()
             } else if id == "pill-cost" || (id == "pill-machine" && facts.machine == Machine::Empty) {
                 full.to_owned()
-            } else if id == "pill-account" && facts.method == "Auth unknown" {
-                "Authentication method not reported".to_owned()
             } else if id == "pill-model" && combined {
-                let mut detail = format!("Model: {full}. Authentication: {}", facts.method);
+                let mut detail = format!("Model: {full}");
+                if let Some(method) = facts.method { detail.push_str(&format!(". Authentication: {method}")); }
                 if let Some(effort) = effort { detail.push_str(&format!(". Reasoning: {effort}")); }
                 detail
             } else {
@@ -601,11 +624,11 @@ impl MobileApp {
                 d.child(pill("pill-provider", "Provider", &facts.provider, &facts.provider, 40., None)
                     .when(hosted, |p| p.ml_auto()))
             })
-            .when(show_route && !line.method.is_empty(), |d| {
+            .when_some(method, |d, method| {
                 d.child(pill(
                     "pill-account",
                     "Authentication",
-                    facts.method,
+                    method,
                     line.method,
                     (5. * cell).ceil().max(32.),
                     None,
@@ -626,6 +649,7 @@ mod tests {
     use super::*;
     use crate::app::navigation_coverage::{draw, mount, tap};
     use gpui::{TestAppContext, VisualTestContext};
+    use jcode_mobile_core::ServingRoute;
     use serde_json::json;
 
     fn row() -> SyncedSession {
@@ -642,6 +666,9 @@ mod tests {
     #[test]
     fn computer_route_and_executor_are_independent_and_never_use_the_phone_account() {
         let mut session = SessionState::default();
+        session.session_id = Some("desk".into());
+        session.phase = ConnectionPhase::Connected;
+        session.auth_method = Some("api_key".into());
         session.account_label = Some("unrelated".into());
         session.account_masked_email = Some("x***y@other.example".into());
         let mut computer = row();
@@ -653,7 +680,7 @@ mod tests {
                 repo: "/widgets".into(),
                 model: "Opus 5.5".into(),
                 provider: String::new(),
-                method: "OAuth"
+                method: Some("OAuth")
             }
         );
         let context = computer.context.as_mut().unwrap();
@@ -663,52 +690,104 @@ mod tests {
         let facts = Labels::for_session(&session, Some(&computer));
         assert_eq!(facts.machine, Machine::Named("XPS14"));
         assert_eq!(facts.runtime, Some(Runtime::Local));
-        assert_eq!(facts.method, "API key");
+        assert_eq!(facts.method, Some("API key"));
+        session.session_id = Some("another-tab".into());
+        assert_eq!(Labels::for_session(&session, Some(&computer)).method, None);
+        session.session_id = Some("desk".into());
+        session.phase = ConnectionPhase::Disconnected;
+        assert_eq!(Labels::for_session(&session, Some(&computer)).method, None);
+        session.phase = ConnectionPhase::Connected;
+        computer.context.as_mut().unwrap().auth_method = None;
+        assert_eq!(Labels::for_session(&session, Some(&computer)).method, None);
+        computer.context.as_mut().unwrap().auth_method = Some("oauth".into());
         computer.live = false;
         let facts = Labels::for_session(&session, Some(&computer));
         assert_eq!(facts.runtime, Some(Runtime::Synced));
-        assert_eq!(facts.method, "Auth unknown");
+        assert_eq!(facts.method, None);
         let old: SyncedSession =
             serde_json::from_value(json!({"session_id":"old", "source":"local", "live":true,
             "model":"gpt-5.1", "cwd":"/src/other/", "context":{"runtime":5}}))
             .unwrap();
+        session.session_id = Some("old".into());
         let facts = Labels::for_session(&session, Some(&old));
         assert_eq!(facts.runtime, None);
         assert_eq!(facts.repo, "/other");
         assert_eq!(facts.model, "GPT-5.1");
-        assert_eq!(facts.method, "Auth unknown");
+        assert_eq!(facts.method, None);
     }
 
     #[test]
     fn cloud_repo_is_scoped_to_its_inspected_directory() {
         let mut s = SessionState::default();
+        s.phase = ConnectionPhase::Connected;
+        s.session_id = Some("vm".into());
         s.working_dir = Some("/home/ec2-user/project/src".into());
         s.repo_root = Some("/home/ec2-user/project".into());
         s.auth_method = Some("oauth".into());
         s.account_masked_email = Some("unmasked@example.com".into());
         assert_eq!(Labels::for_session(&s, None).repo, "/project");
-        assert_eq!(Labels::for_session(&s, None).method, "OAuth");
+        assert_eq!(Labels::for_session(&s, None).method, Some("OAuth"));
         s.repo_root = None;
         s.working_dir = Some("/home/ec2-user/next/".into());
         assert_eq!(Labels::for_session(&s, None).repo, "/next");
     }
 
     #[test]
+    fn sparse_vm_poll_requires_the_same_provider_model_and_explicit_method() {
+        let mut session = SessionState::default();
+        session.session_id = Some("vm".into());
+        session.phase = ConnectionPhase::Connected;
+        let identity = |id: &str, auth: Option<&str>| ConnectionOutput::Event(jcode_mobile_core::ApiEvent::ModelInfo {
+            session_id: id.into(), provider: Some("OpenAI".into()), model: Some("gpt-5.1".into()),
+            auth_method: auth.map(str::to_owned), reasoning_effort: None,
+            account_label: Some("work".into()), account_masked_email: Some("a***b@example.test".into()),
+        });
+        let poll = |provider, model: Option<&str>| ConnectionOutput::ServingRoute {
+            session_id: "vm".into(),
+            route: ServingRoute {
+                provider, model: model.map(str::to_owned),
+                session_api_cost: Some(SessionApiCost { nanos: 800, partial: false }),
+                ..Default::default()
+            },
+        };
+        for (auth, expected) in [(Some("oauth"), Some("OAuth")), (Some("api_key"), Some("API key")),
+            (Some("private"), None), (None, None)] {
+            session.apply(identity("vm", auth));
+            session.apply(identity("other", Some("oauth")));
+            session.apply(poll(Some("openai"), Some("gpt-5.1")));
+            assert_eq!(cloud_method(&session), expected);
+            assert_eq!(api_cost(&session, None), None);
+            for (provider, model) in [(Some("anthropic"), Some("gpt-5.1")), (Some("openai"), Some("gpt-5.2")),
+                (None, Some("gpt-5.1")), (Some("openai"), None)] {
+                session.apply(poll(provider, model));
+                assert_eq!(cloud_method(&session), None);
+            }
+        }
+        session.apply(identity("vm", Some("oauth")));
+        assert_eq!(cloud_method(&session), Some("OAuth"));
+        session.apply(ConnectionOutput::Phase(ConnectionPhase::Reconnecting { attempt: 1 }));
+        assert_eq!(cloud_method(&session), None);
+    }
+
+    #[test]
     fn footer_keeps_auth_method_without_an_address_or_abbreviating_the_destination() {
         let computer = row();
-        let session = SessionState::default();
+        let mut session = SessionState::default();
+        session.session_id = Some(computer.session_id.clone());
+        session.phase = ConnectionPhase::Connected;
         let facts = Labels::for_session(&session, Some(&computer));
-        let full = Line::fit(&facts, false, true, None, 90);
+        let full = Line::fit(&facts, false, true, facts.method, None, 90);
         assert_eq!(full.method, "OAuth");
         assert_eq!(full.machine, "buildbox");
         assert_eq!(full.runtime, Some(RuntimeMark::Cloud));
-        let tight = Line::fit(&facts, false, true, None, 25);
+        let tight = Line::fit(&facts, false, true, facts.method, None, 25);
         assert_eq!(tight.method, "OAuth");
         assert_eq!(tight.machine, ""); // retain only the laptop icon
         assert_eq!(tight.runtime, Some(RuntimeMark::Cloud));
         for cells in [18, 32, 90] {
-            let sending = Line::fit(&facts, true, false, None, cells);
+            let sending = Line::fit(&facts, true, false, None, None, cells);
             assert_eq!(sending.runtime, Some(RuntimeMark::Text("Sends to Cloud")));
+            assert!(sending.method.is_empty());
         }
     }
 
@@ -775,6 +854,89 @@ mod tests {
 
     const COMPUTER: &[&str] = &["pill-runtime", "pill-machine", "pill-model", "pill-account"];
 
+    #[gpui::test]
+    fn new_cloud_chat_only_shows_its_own_selection_or_receipt(cx: &mut TestAppContext) {
+        let _settings = crate::system::settings_fixture(1., false, false);
+        let (view, cx) = mount(cx);
+        view.update(cx, |app, cx| {
+            app.session.phase = ConnectionPhase::Connected;
+            app.session.session_id = Some("other-vm".into());
+            app.session.auth_method = Some("api_key".into());
+            app.new_tab(cx);
+            app.session.phase = ConnectionPhase::Connecting;
+            cx.notify();
+        });
+        resize(&view, cx, 320.);
+        assert_line(cx, &["pill-runtime", "pill-machine", "pill-model"]);
+        assert!(cx.debug_bounds("pill-account").is_none());
+        assert!(cx.debug_bounds("pill-cost").is_none());
+        let sid = "session_exec-method";
+        view.update(cx, |app, _| {
+            app.session = session_facts::sandbox_session(sid);
+            // Neither a retained runtime identity nor a picker entry is a current receipt.
+            app.session.auth_method = Some("oauth".into());
+            app.session.routes = serde_json::from_value(json!([{
+                "model":"gpt-5.1", "provider":"OpenAI", "api_method":"openai-api", "available":true, "detail":""
+            }])).unwrap();
+        });
+        for (selected, served, expected) in [
+            (None, None, None),
+            (Some("oauth"), None, Some("OAuth")),
+            (Some("api_key"), None, Some("API key")),
+            (Some("api_key"), Some("oauth"), Some("OAuth")),
+            (Some("api_key"), Some("future"), None),
+            (None, None, None),
+        ] {
+            view.update(cx, |app, cx| {
+                app.session.apply(ConnectionOutput::ServingRoute {
+                    session_id: sid.into(),
+                    route: ServingRoute {
+                        provider: Some("openai"), model: Some("gpt-5.1".into()),
+                        auth_method: served, selected_auth_method: selected, reasoning_effort: None,
+                        session_api_cost: Some(SessionApiCost { nanos: 100, partial: false }),
+                    },
+                });
+                assert_eq!(Labels::for_session(&app.session, None).method, expected);
+                cx.notify();
+            });
+            draw(cx);
+            assert_line(cx, &["pill-runtime", "pill-machine", "pill-model", "pill-provider"]);
+            assert_eq!(cx.debug_bounds("pill-account").is_some(), expected.is_some());
+            assert!(cx.debug_bounds("pill-cost").is_none());
+        }
+        tap(cx, "pill-provider");
+        view.read_with(cx, |app, _| assert!(app.model_picker));
+    }
+
+    #[gpui::test]
+    fn compact_computer_model_detail_only_speaks_reported_methods(cx: &mut TestAppContext) {
+        let _settings = crate::system::settings_fixture(3.1, false, false);
+        let (view, cx) = mount(cx);
+        let mut computer = row();
+        computer.context.as_mut().unwrap().execution_environments = Some(vec![jcode_mobile_core::ExecutionEnvironment {
+            kind: jcode_mobile_core::EnvironmentKind::Device, name: "desk".into(), state: jcode_mobile_core::EnvironmentState::Idle,
+        }]);
+        view.update(cx, |app, cx| app.open_local_chat(computer.clone(), None, cx));
+        for (method, detail) in [
+            (Some("oauth"), "Model: Opus 5.5. Authentication: OAuth"),
+            (Some("private"), "Model: Opus 5.5"),
+            (None, "Model: Opus 5.5"),
+        ] {
+            computer.context.as_mut().unwrap().auth_method = method.map(str::to_owned);
+            view.update(cx, |app, cx| {
+                app.apply_local_poll(app.active_tab, Ok(jcode_mobile_core::mobile_sync::SyncedTranscript {
+                    session: computer.clone(), messages: vec![],
+                }), None);
+                cx.notify();
+            });
+            resize(&view, cx, 280.);
+            assert_line(cx, &["pill-runtime", "chat-environments", "pill-model"]);
+            assert!(cx.debug_bounds("pill-account").is_none());
+            tap(cx, "pill-model");
+            view.read_with(cx, |app, _| assert_eq!(app.test_toast(), Some(detail)));
+        }
+    }
+
     #[test]
     fn api_price_distinguishes_unknown_zero_tiny_and_incomplete_costs() {
         for (nanos, text) in [(0, "$0.00"), (1, "<$0.001"), (5_200_000, "~$0.005"),
@@ -786,7 +948,7 @@ mod tests {
         assert_eq!(label.text, "~$0.012+");
         assert_eq!(label.detail, "Estimated API cost this session: $0.01234 (partial, priced calls only)");
         for method in [None, Some("paid"), Some("subscription"), Some("credits")] {
-            assert_eq!(method_label(method), "Auth unknown");
+            assert_eq!(method_label(method), None);
         }
         for provider in ["serverless", "openai:private", "a@example.com", "sk-private"] {
             assert_eq!(provider_label(Some(provider)), "");
@@ -798,8 +960,9 @@ mod tests {
         let (view, cx) = mount(cx);
         let update = |id: &str, method, nanos: Option<u64>| ConnectionOutput::ServingRoute {
             session_id: id.into(),
-            route: jcode_mobile_core::ServingRoute {
+            route: ServingRoute {
                 provider: Some("anthropic"), model: Some("claude-opus-5-5".into()), auth_method: method,
+                selected_auth_method: None,
                 reasoning_effort: Some("medium".into()),
                 session_api_cost: nanos.map(|nanos| SessionApiCost { nanos, partial: false }),
             },
@@ -813,7 +976,7 @@ mod tests {
             app.session.apply(update(sid, Some("api_key"), Some(172_000_000)));
             app.session.apply(update("other", Some("oauth"), None));
             let labels = Labels::for_session(&app.session, None);
-            assert_eq!((labels.provider.as_str(), labels.model.as_str(), labels.method), ("Anthropic", "Opus 5.5", "API key"));
+            assert_eq!((labels.provider.as_str(), labels.model.as_str(), labels.method), ("Anthropic", "Opus 5.5", Some("API key")));
             cx.notify();
         });
         for scale in [1., 1.6, 2., 3.1] {
@@ -871,12 +1034,13 @@ mod tests {
                 });
             }
             draw(cx);
-            assert_line(cx, COMPUTER);
+            assert_line(cx, &["pill-runtime", "pill-machine", "pill-model"]);
+            assert!(cx.debug_bounds("pill-account").is_none());
             assert_eq!(cx.debug_bounds("pill-machine").unwrap().size, target.size);
             tap(cx, "pill-machine");
             view.read_with(cx, |app, _| {
                 let facts = Labels::for_session(&app.session, None);
-                let line = Line::fit(&facts, false, true, None, 100);
+                let line = Line::fit(&facts, false, true, facts.method, None, 100);
                 assert_eq!(line.runtime, Some(RuntimeMark::Cloud));
                 assert_eq!(line.machine, "");
                 assert_eq!(facts.machine.icon(), Icon::Kernel { active });
@@ -918,12 +1082,11 @@ mod tests {
                 assert_eq!(runtime.left(), meta.left());
                 assert_eq!(runtime.size.width, px(20.));
                 assert_eq!(machine.left() - runtime.right(), px(6.));
+                assert!(cx.debug_bounds("pill-account").is_none());
                 if !typing {
                     let model = cx.debug_bounds("pill-model").unwrap();
-                    let method = cx.debug_bounds("pill-account").unwrap();
                     assert!(model.left() > machine.right());
-                    assert!(method.left() > model.right());
-                    assert_eq!(method.right(), meta.right());
+                    assert_eq!(model.right(), meta.right());
                 }
             }
         }
@@ -933,6 +1096,9 @@ mod tests {
     fn cloud_line_keeps_git_and_picker_controls_distinct_at_large_text(cx: &mut TestAppContext) {
         let (view, cx) = mount(cx);
         view.update(cx, |app, cx| {
+            app.session.phase = ConnectionPhase::Connected;
+            app.session.session_id = Some("vm".into());
+            app.session.auth_method = Some("oauth".into());
             app.session.model_name = Some("custom-model".repeat(10));
             app.session.reasoning_effort = Some("medium".into());
             app.session.account_masked_email = Some("w***k@example.com".into());
@@ -1100,7 +1266,7 @@ mod tests {
             let p = &app.parked[0];
             assert_eq!(
                 Labels::for_session(&p.session, app.computer_session(p.id)).method,
-                "OAuth"
+                Some("OAuth")
             );
         });
     }

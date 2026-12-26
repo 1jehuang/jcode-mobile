@@ -1285,6 +1285,8 @@ fn unchanged_transcript_repaints_for_cost_provider_and_auth_alone(cx: &mut TestA
         draw(cx);
     };
     poll(&row, cx);
+    tap(cx, "pill-account");
+    view.read_with(cx, |app, _| assert_eq!(app.test_toast(), Some("Authentication: API key")));
     tap(cx, "pill-cost");
     view.read_with(cx, |app, _| assert_eq!(app.test_toast(), Some("Estimated API cost this session: $0.14")));
     row.context.as_mut().unwrap().session_api_cost.as_mut().unwrap().nanos = 240_000_000;
@@ -1299,13 +1301,15 @@ fn unchanged_transcript_repaints_for_cost_provider_and_auth_alone(cx: &mut TestA
     poll(&row, cx);
     tap(cx, "pill-model");
     view.read_with(cx, |app, _| assert_eq!(app.test_toast(), Some("Model: Opus 5.5")));
-    for auth in [Some("oauth".to_owned()), None] {
-        row.context.as_mut().unwrap().auth_method = auth;
-        poll(&row, cx);
-        assert!(cx.debug_bounds("pill-cost").is_none());
-    }
+    row.context.as_mut().unwrap().auth_method = Some("oauth".into());
+    poll(&row, cx);
+    assert!(cx.debug_bounds("pill-cost").is_none());
     tap(cx, "pill-account");
-    view.read_with(cx, |app, _| assert_eq!(app.test_toast(), Some("Authentication method not reported")));
+    view.read_with(cx, |app, _| assert_eq!(app.test_toast(), Some("Authentication: OAuth")));
+    row.context.as_mut().unwrap().auth_method = None;
+    poll(&row, cx);
+    assert!(cx.debug_bounds("pill-cost").is_none());
+    assert!(cx.debug_bounds("pill-account").is_none());
 }
 
 #[gpui::test]

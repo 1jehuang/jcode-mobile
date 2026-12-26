@@ -268,6 +268,12 @@ fn leaving_the_tab_closes_the_inline_camera(cx: &mut TestAppContext) {
 #[gpui::test]
 fn keyboard_up_keeps_repository_and_compacts_route_details(cx: &mut TestAppContext) {
     let (view, cx) = mount(cx);
+    view.update(cx, |app, cx| {
+        app.session.phase = ConnectionPhase::Connected;
+        app.session.session_id = Some("vm".into());
+        app.session.auth_method = Some("oauth".into());
+        cx.notify();
+    });
     draw(cx);
     assert!(cx.debug_bounds("chat-metadata").is_some(), "metadata row missing with the keyboard down");
     tap(cx, "composer-input");

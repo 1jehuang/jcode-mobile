@@ -194,6 +194,7 @@ fn attached_cloud_history_and_footer_stay_inside_phone(cx: &mut TestAppContext) 
         app.session.model_name = Some("gpt-6.1".into());
         app.session.provider_name = Some("anthropic".into());
         app.session.reasoning_effort = Some("medium".into());
+        app.session.auth_method = Some("oauth".into());
         app.session.account_label = Some("a-very-long-account-label@example.test".into());
         app.session.working_dir = Some(format!("/home/cloud/projects/{}", "long-repository-name".repeat(5)));
         app.session.transcript.push(TranscriptEntry {

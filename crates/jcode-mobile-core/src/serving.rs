@@ -35,7 +35,10 @@ impl SessionApiCost {
 pub struct ServingRoute {
     pub provider: Option<&'static str>,
     pub model: Option<String>,
+    /// Method confirmed by a serving receipt.
     pub auth_method: Option<&'static str>,
+    /// Direct Cloud selection for display before serving. Never evidence of API usage or price.
+    pub selected_auth_method: Option<&'static str>,
     pub reasoning_effort: Option<String>,
     pub session_api_cost: Option<SessionApiCost>,
 }

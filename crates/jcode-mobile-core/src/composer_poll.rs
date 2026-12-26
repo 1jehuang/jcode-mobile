@@ -30,6 +30,7 @@ impl Snapshot {
             provider: data["provider"].as_str().and_then(serving::provider),
             model: data["model"].as_str().and_then(serving::model),
             auth_method: data["auth_method"].as_str().and_then(serving::method),
+            selected_auth_method: None,
             session_api_cost: SessionApiCost::parse(&data["session_api_cost"]),
             reasoning_effort: None,
         };

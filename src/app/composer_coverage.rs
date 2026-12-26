@@ -611,6 +611,9 @@ fn metadata_picker_actions_preserve_each_tabs_unsent_draft(cx: &mut TestAppConte
             .update(cx, |input, cx| input.set_text("First tab draft", cx));
         app.new_tab(cx);
         app.session.working_dir = Some("/second-repo".into());
+        app.session.phase = ConnectionPhase::Connected;
+        app.session.session_id = Some("second-vm".into());
+        app.session.auth_method = Some("api_key".into());
         app.session.model_name = Some("fixture-model".into());
         app.session.available_models = vec!["fixture-model".into()];
         app.composer

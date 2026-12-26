@@ -6,7 +6,7 @@ use gpui::{
     VisualTestContext,
 };
 
-const UNDERLYING: [&str; 4] = ["pill-account", "location", "tab-0", "tab-1"];
+const UNDERLYING: [&str; 4] = ["pill-model", "location", "tab-0", "tab-1"];
 
 // An inactive tab makes it observable if a header touch leaks through a modal.
 fn mount_with_neighbor(cx: &mut TestAppContext) -> (Entity<MobileApp>, &mut VisualTestContext) {
@@ -201,7 +201,7 @@ fn tab_menu_owns_overlaps_and_local_actions(cx: &mut TestAppContext) {
                 .update(cx, |input, cx| input.set_text("Preserved draft", cx));
             cx.notify();
         });
-        for underlying in ["pill-account", "location", "tab-0"] {
+        for underlying in ["pill-model", "location", "tab-0"] {
             view.update(cx, |app, cx| {
                 app.tab_menu = Some(0);
                 cx.notify();

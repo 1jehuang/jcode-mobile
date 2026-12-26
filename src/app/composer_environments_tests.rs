@@ -16,6 +16,10 @@ fn cloud(session: &mut SessionState, environments: Vec<ExecutionEnvironment>) {
     session.phase = ConnectionPhase::Connected;
     session.session_id = Some(SESSION.into());
     session.model_name = Some("gpt-5.1".into());
+    session.serving_route = Some(jcode_mobile_core::ServingRoute {
+        selected_auth_method: Some("oauth"),
+        ..Default::default()
+    });
     session.reasoning_effort = Some("high".into());
     session.apply(ConnectionOutput::ExecutionEnvironments { session_id: SESSION.into(), environments });
 }
@@ -209,7 +213,7 @@ fn activity_usage_and_cost_share_the_route_even_at_maximum_text(cx: &mut TestApp
             session_id: SESSION.into(),
             route: ServingRoute {
                 provider: Some("anthropic"), model: Some("claude-opus-5-5".into()),
-                auth_method: Some("api_key"), reasoning_effort: Some("medium".into()),
+                auth_method: Some("api_key"), selected_auth_method: None, reasoning_effort: Some("medium".into()),
                 session_api_cost: Some(SessionApiCost { nanos: 1_578_000_000, partial: true }),
             },
         });

@@ -763,7 +763,8 @@ fn local_composer_hides_cloud_controls_and_stop_button(cx: &mut gpui::TestAppCon
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(cx.debug_bounds("local-chat-location").is_none());
     assert!(cx.debug_bounds("pill-runtime").is_none(), "legacy runner has no runtime");
-    for pill in ["pill-machine", "pill-model", "pill-account", "location"] {
+    assert!(cx.debug_bounds("pill-account").is_none(), "legacy runner has no confirmed method");
+    for pill in ["pill-machine", "pill-model", "location"] {
         assert!(cx.debug_bounds(pill).is_some(), "missing {pill}");
         crate::app::navigation_coverage::tap(cx, pill);
         view.read_with(cx, |app, _| assert!(!app.dir_picker && !app.model_picker));
