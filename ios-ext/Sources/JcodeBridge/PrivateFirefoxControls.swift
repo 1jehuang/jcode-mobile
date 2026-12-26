@@ -3,15 +3,16 @@ import Foundation
 /// Only an absent suggestion can open the trusted settings flow. Never turn a
 /// decoding or validation failure into permission to pair another computer.
 enum PrivateFirefoxEntry: Equatable, Sendable {
-    case settings, request(String)
+    case settings, request(String), product(PrivateFirefoxProduct)
 
     init?(_ name: UnsafePointer<CChar>?) {
         guard let name else { self = .settings; return }
         let count = strnlen(name, 121)
         guard count <= 120,
-              let host = String(bytes: UnsafeRawBufferPointer(start: name, count: count), encoding: .ascii),
-              privateFirefoxHost(host) else { return nil }
-        self = .request(host)
+              let target = String(bytes: UnsafeRawBufferPointer(start: name, count: count), encoding: .ascii) else { return nil }
+        if let item = PrivateFirefoxProduct(target) { self = .product(item) }
+        else if privateFirefoxHost(target) { self = .request(target) }
+        else { return nil }
     }
 }
 
@@ -23,12 +24,22 @@ enum PrivateFirefoxLaunch {
     mutating func take(openSuggestion: Bool) -> PrivateFirefoxCommand? {
         guard case .authenticated(let entry) = self else { return nil }
         if openSuggestion {
+            if case .product(let item) = entry, !item.isDemo {
+                self = .started
+                return .listing(item)
+            }
             guard case .request(let host) = entry else { return nil }
             self = .started
             return .navigate(host)
         }
         self = .started
         return .frame
+    }
+
+    mutating func takeDemo() -> PrivateFirefoxProduct? {
+        guard case .authenticated(.product(let item)) = self, item.isDemo else { return nil }
+        self = .started
+        return item
     }
 }
 
@@ -88,7 +99,7 @@ struct PrivateFirefoxLease {
         nextPoll = now + 0.25
         guard status == .ready || status == .sent else { return }
         switch command {
-        case .frame, .navigate, .close: break
+        case .frame, .navigate, .listing, .close: break
         default: deadline = min(absolute, requested + 120)
         }
     }
@@ -165,7 +176,7 @@ struct PrivateFirefoxFrameGate {
                          polling: Bool, at now: TimeInterval) -> Decision {
         guard acceptsTouch(began, at: now), let frame else { return .reject }
         switch input {
-        case .frame, .close, .card, .identity, .navigate: return .reject
+        case .frame, .close, .card, .identity, .navigate, .listing: return .reject
         case .vault where !frame.vault: return .reject
         default: break
         }

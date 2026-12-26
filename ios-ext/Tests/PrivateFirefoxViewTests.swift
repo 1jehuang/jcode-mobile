@@ -7,6 +7,7 @@ struct PrivateFirefoxViewTests {
     static func main() {
         entry()
         launch()
+        products()
         lease()
         pixels()
         frameLifecycle()
@@ -15,7 +16,7 @@ struct PrivateFirefoxViewTests {
         identityTargets()
         focus()
         keyboard()
-        print("PASS: private entry, launch, touch mapping, scroll, frame races, card and identity fill and setup, focus and keyboard")
+        print("PASS: private entry, product review, demo gating, launch, touch mapping, scroll, frame races, card and identity fill and setup, focus and keyboard")
     }
 
     static func launch() {
@@ -46,6 +47,37 @@ struct PrivateFirefoxViewTests {
         // Invalid bytes must not silently fall through to trusted settings.
         let invalid: [CChar] = [-1, 0]
         precondition(invalid.withUnsafeBufferPointer { PrivateFirefoxEntry($0.baseAddress) } == nil)
+    }
+
+    static func products() {
+        let demo = "item/v1/sandbox/flat-stone-34-white/1"
+        func decode(_ name: String) -> PrivateFirefoxEntry? { name.withCString { PrivateFirefoxEntry($0) } }
+        for (suffix, host) in [("homedepot/329867052/1", "www.homedepot.com"), ("amazon/B0A1B2C3D4/2", "www.amazon.com"),
+                               ("walmart/12345/9", "www.walmart.com"), ("target/12345678/1", "www.target.com")] {
+            let path = "item/v1/" + suffix
+            let product = PrivateFirefoxProduct(path)!
+            precondition(product.host == host && !product.isDemo && product.quantity == Int(path.suffix(1)))
+            guard let entry = decode(path), entry == .product(product) else { preconditionFailure() }
+            var opening = PrivateFirefoxLaunch.authenticated(entry)
+            var blank = opening
+            precondition(opening.takeDemo() == nil)
+            let first = opening.take(openSuggestion: true)!
+            precondition(first == .listing(product) && opening.take(openSuggestion: true) == nil)
+            precondition(try! PrivateFirefoxWire().request(first) == Data([76,0,0,0,0]) + Data(path.utf8))
+            precondition((try? PrivateFirefoxWire(legacy: true).request(first)) == nil)
+            precondition(blank.take(openSuggestion: false) == .frame && blank.take(openSuggestion: true) == nil)
+        }
+        var test = PrivateFirefoxLaunch.authenticated(decode(demo)!)
+        precondition(test.take(openSuggestion: true) == nil)
+        let item = test.takeDemo()!
+        precondition(item.isDemo && test.takeDemo() == nil && test.take(openSuggestion: false) == nil)
+        precondition((try? PrivateFirefoxWire().request(.listing(item))) == nil)
+        for bad in [demo + "/", demo + "?pay", "item/v1/sandbox/flat-stone-34-white/2", "item/v1/amazon/abcdEFGHIJ/1",
+                    "item/v1/target/12345678/９", "item/v1/target/01234567/1", "item/v1/homedepot/329867052/0",
+                    "item/v1/walmart/12345/10", "item/v1/walmart/%2f12/1", "item/v1/walmart/12345/01",
+                    "item/v2/target/12345678/1", "item/v1/target/12345678/1#approve", "item/v1/other/12345/1"] {
+            precondition(decode(bad) == nil)
+        }
     }
 
     static func lease() {

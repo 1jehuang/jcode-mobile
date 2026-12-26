@@ -133,6 +133,27 @@ final class PrivateFirefoxClient {
         }
     }
 
+    /// One terminal operation. No real store can reach this authorization,
+    /// and a lost receipt never causes the proof or request to be replayed.
+    func runDemo(_ item: PrivateFirefoxProduct) async throws -> PrivateFirefoxDemo {
+        let result = try await perform { op in
+            guard let connection, let key else { throw PrivateFirefoxError.disconnected }
+            let packet = try await connection.exchange(wire.startup(item, demo: true), op, limit: 160)
+            try op.check()
+            if packet.first != UInt8(ascii: "Z") {
+                return try PrivateFirefoxDemo(receipt: packet, authorized: false)
+            }
+            let challenge = try PrivateFirefoxChallenge(demo: packet)
+            let proof = try await PrivateFirefoxIdentity.prove(challenge, key: key, op)
+            try op.check()
+            let receipt = try await connection.exchange(proof.packet, op, limit: 32)
+            try op.check()
+            return try PrivateFirefoxDemo(receipt: receipt, authorized: true)
+        }
+        close()
+        return result
+    }
+
     func send(_ command: PrivateFirefoxCommand) async throws -> PrivateFirefoxReply {
         if case .close = command { close(); throw PrivateFirefoxError.disconnected }
         return try await perform { op in

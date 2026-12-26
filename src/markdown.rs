@@ -670,8 +670,8 @@ fn inline(parsed: &ParsedInline, t: &Theme, fade: StreamFade, index: usize) -> g
                         .find(|(r, _)| r.contains(&start) && r.contains(&end))
                     {
                         cx.stop_propagation();
-                        if let Some(host) = crate::app::private_firefox::review_host(url) {
-                            crate::app::private_firefox::review_tap(host, window, cx);
+                        if let Some(target) = crate::app::private_firefox::review_target(url) {
+                            crate::app::private_firefox::review_tap(target, window, cx);
                         } else {
                             cx.open_url(url);
                         }

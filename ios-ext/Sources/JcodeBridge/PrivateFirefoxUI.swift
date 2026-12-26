@@ -222,7 +222,16 @@ private final class PrivateFirefoxUI: UIViewController {
         let unpaired = entry == .settings ? "Pair a computer" : "No paired computer"
         let screen = PrivateFirefoxReview(address == nil ? unpaired : "Your private browser", symbol: "lock.shield")
         if let notice { screen.note(notice, emphasized: true); self.notice = nil }
-        if case .request(let host) = entry {
+        if case .product(let item) = entry {
+            screen.address("Item suggested in chat", "\(item.host)\n\(item.quantity) × \(item.item)", untrusted: true)
+            if let address {
+                screen.address("Paired computer", address)
+                screen.note(item.isDemo ? "Offline checkout test. No store, real card or money is involved."
+                            : "Review the item in a separate Firefox session. Opening a listing won’t add it to a cart or pay.")
+            } else {
+                screen.note("Pair your trusted computer first in Settings → Private Firefox. Do not use a QR code from chat.")
+            }
+        } else if case .request(let host) = entry {
             screen.address("Untrusted suggestion from chat", "https://\(host)", untrusted: true)
             screen.note(address == nil ? "Only Settings can pair a computer. Open Private Firefox there first."
                         : "After unlocking, choose this site or a blank window. Nothing opens automatically.")
@@ -234,21 +243,29 @@ private final class PrivateFirefoxUI: UIViewController {
         }
         if address != nil {
             screen.note("Use Face ID or Touch ID to connect directly. Your screen and typing stay out of chat.")
-            screen.note("The agent’s tab and session aren’t imported. Done or disconnect closes this private window. Extension and profile sign-ins may persist.")
-            screen.note("Vault and Quick Fill request shortcuts you configure on the computer. You still review and submit in Firefox.")
+            if case .product = entry {
+                screen.note("Connecting is not approval to fill a form or place an order.")
+            } else {
+                screen.note("The agent’s tab and session aren’t imported. Done or disconnect closes this private window. Extension and profile sign-ins may persist.")
+                screen.note("Vault and Quick Fill request shortcuts you configure on the computer. You still review and submit in Firefox.")
+            }
             screen.note("Sessions end after 2 minutes idle or 15 minutes total.")
             screen.button("Take Control", "hand.tap") { [weak self] _ in self?.start(.connect) }
-            screen.button("Older computer (no identity)", style: .plain()) { [weak self] _ in
-                guard let self, self.active, self.operation == nil else { return }
-                self.client = PrivateFirefoxClient(legacy: true)
-                self.start(.connect)
+            if case .product = entry {
+                screen.note("Requires an updated Private Firefox helper.")
+            } else {
+                screen.button("Older computer (no identity)", style: .plain()) { [weak self] _ in
+                    guard let self, self.active, self.operation == nil else { return }
+                    self.client = PrivateFirefoxClient(legacy: true)
+                    self.start(.connect)
+                }
             }
             if entry == .settings {
                 screen.button("Shortcut Setup", style: .plain()) { [weak self] _ in self?.setupHelp() }
                 screen.button("Remove Pairing", style: .plain(), destructive: true) { [weak self] _ in self?.removePairing() }
             }
         }
-        if case .request = entry { screen.button("Decline", style: .plain()) { [weak self] _ in self?.done() } }
+        if entry != .settings { screen.button("Decline", style: .plain()) { [weak self] _ in self?.done() } }
         show(screen)
     }
 
@@ -336,7 +353,7 @@ private final class PrivateFirefoxUI: UIViewController {
 
     // MARK: One connection, one outstanding operation
 
-    private enum Job { case pair(String), connect, send(PrivateFirefoxCommand) }
+    private enum Job { case pair(String), connect, send(PrivateFirefoxCommand), demo(PrivateFirefoxProduct) }
 
     private func start(_ job: Job) {
         guard active, operation == nil else { return }
@@ -346,7 +363,8 @@ private final class PrivateFirefoxUI: UIViewController {
         switch job {
         case .pair: title = "Pairing computer…"
         case .connect: title = "Connecting to Firefox…"
-        case .send(.navigate): title = "Opening Firefox…"
+        case .demo: title = "Checking the test order…"
+        case .send(.navigate), .send(.listing): title = "Opening Firefox…"
         case .send(.frame) where gate.frame == nil: title = "Opening Firefox…"
         case .send: title = nil
         }
@@ -368,6 +386,11 @@ private final class PrivateFirefoxUI: UIViewController {
                 case .pair(let code): try await client.pair(qr: code); reply = nil
                 case .connect: try await client.connect(); reply = nil
                 case .send(let command): reply = try await client.send(command)
+                case .demo(let item):
+                    let result = try await client.runDemo(item)
+                    guard let self, !Task.isCancelled, self.client === client else { return }
+                    self.showDemoResult(result)
+                    return
                 }
                 guard let self, !Task.isCancelled, self.client === client else { return }
                 self.operation = nil
@@ -381,7 +404,11 @@ private final class PrivateFirefoxUI: UIViewController {
             } catch {
                 guard let self, !Task.isCancelled, self.client === client else { return }
                 self.operation = nil
-                if case .send = job, self.gate.frame == nil, self.page !== self.browser {
+                if case .demo = job {
+                    self.reset("Test order not confirmed. No real payment. Check its status before trying again.")
+                } else if case .send(.listing) = job {
+                    self.reset("Could not open the listing. Check your connection and update the Private Firefox helper.")
+                } else if case .send = job, self.gate.frame == nil, self.page !== self.browser {
                     self.reset("Firefox didn’t open. Check the connection and update the computer or choose Older computer.")
                 } else { self.reset(Self.message(error, job)) }
             }
@@ -407,8 +434,11 @@ private final class PrivateFirefoxUI: UIViewController {
         let timer = Timer(timeInterval: 0.25, target: self, selector: #selector(poll), userInfo: nil, repeats: true)
         refresh = timer
         RunLoop.main.add(timer, forMode: .common)
-        if case .request(let host) = entry { offerSite(host) }
-        else { openBrowser(openSuggestion: false) }
+        switch entry {
+        case .request(let host): offerSite(host)
+        case .product(let item): offerProduct(item)
+        case .settings: openBrowser(openSuggestion: false)
+        }
     }
 
     private func openBrowser(openSuggestion: Bool) {
@@ -511,6 +541,50 @@ private final class PrivateFirefoxUI: UIViewController {
             browser.isUserInteractionEnabled = false
             start(.send(command))
         } else if waiting { browser.hint("Page changed. Pending action discarded.") }
+    }
+
+    private func offerProduct(_ item: PrivateFirefoxProduct) {
+        let screen = PrivateFirefoxReview(item.isDemo ? "Review test order" : "Review product", symbol: "bag")
+        if item.isDemo {
+            // No values from chat or a page appear in the test approval.
+            // The wire layer accepts exactly the offer shown below, or fails.
+            screen.note("Simulation only · No charge", emphasized: true)
+            screen.address("Test merchant", "shop.example")
+            screen.note("1 × 34-inch white flat stone mat\n$59.00 + $0.00 shipping + $5.31 tax")
+            screen.note("Home demo address · Test wallet\nOne-time total: $64.31 USD", emphasized: true)
+            screen.note("The computer must enable the offline demo. A previously recorded order only returns its status.")
+            screen.button("Approve $64.31 test order", "lock") { [weak self, weak screen] _ in
+                guard let self, self.active, self.page === screen, self.operation == nil,
+                      self.withinLease(), let demo = self.launch.takeDemo() else { return }
+                self.start(.demo(demo))
+            }
+        } else {
+            screen.address("Store", "https://\(item.host)", untrusted: true)
+            screen.address("Suggested item · quantity \(item.quantity)", item.item)
+            screen.note("Verify the listing, seller, options, quantity and final total. The private browser may already have a cart. You place the order yourself.")
+            screen.note("A site may read your details as soon as they’re filled. Check the site and payment form first. The store and its payment provider handle checkout, not Jcode.")
+            screen.button("Open listing in Firefox", "globe") { [weak self] _ in self?.openBrowser(openSuggestion: true) }
+        }
+        screen.button("Open Blank Window", style: .tinted()) { [weak self] _ in self?.openBrowser(openSuggestion: false) }
+        screen.button("Decline", style: .plain()) { [weak self] _ in self?.done() }
+        show(screen)
+    }
+
+    private func showDemoResult(_ result: PrivateFirefoxDemo) {
+        stop()
+        let screen = PrivateFirefoxReview("Test checkout", symbol: "bag")
+        let message: String
+        switch result {
+        case .confirmed: message = "Test order confirmed for $64.31 USD."
+        case .alreadyConfirmed: message = "Already confirmed. No second test order was sent."
+        case .disabled: message = "This computer has the test checkout turned off."
+        case .unknown: message = "Test order status unknown. No retry was sent."
+        }
+        screen.note(message, emphasized: true)
+        screen.note("Offline demonstration only. No money moved and no card was used.")
+        screen.button("Done") { [weak self] _ in self?.done() }
+        show(screen)
+        view.isHidden = !foreground
     }
 
     private func offerSite(_ host: String) {

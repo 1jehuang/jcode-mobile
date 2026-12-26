@@ -12,8 +12,56 @@ enum PrivateFirefoxKey: UInt8, Sendable {
 }
 
 enum PrivateFirefoxCommand: Equatable, Sendable {
+    case listing(PrivateFirefoxProduct)
     case frame, tap(x: Int, y: Int), scroll(x: Int, y: Int, steps: Int)
     case text(String), key(PrivateFirefoxKey), navigate(String), vault, card, identity, close
+}
+
+/// Only public listing IDs, not checkout URLs, browser state or a purchase
+/// amount. Each adapter names its real destination independently of chat.
+struct PrivateFirefoxProduct: Equatable, Sendable {
+    let path: String
+    let item: String
+    let quantity: Int
+    let host: String
+    var isDemo: Bool { host == "shop.example" }
+
+    init?(_ path: String) {
+        guard path.utf8.count <= 120, path.utf8.allSatisfy({ $0 < 128 }) else { return nil }
+        let fields = path.split(separator: "/", omittingEmptySubsequences: false)
+        guard fields.count == 5, fields[0] == "item", fields[1] == "v1",
+              fields[4].utf8.count == 1, let count = fields[4].utf8.first, (49...57).contains(count) else { return nil }
+        let id = fields[3].utf8
+        let numeric = id.first != 48 && id.allSatisfy { (48...57).contains($0) }
+        switch fields[2] {
+        case "homedepot" where numeric && id.count == 9: host = "www.homedepot.com"
+        case "amazon" where id.count == 10 && id.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) }): host = "www.amazon.com"
+        case "target" where numeric && id.count == 8: host = "www.target.com"
+        case "walmart" where numeric && (5...15).contains(id.count): host = "www.walmart.com"
+        case "sandbox" where fields[3] == "flat-stone-34-white" && count == 49: host = "shop.example"
+        default: return nil
+        }
+        self.path = path
+        item = String(fields[3])
+        quantity = Int(count - 48)
+    }
+}
+
+/// The demo never launches Firefox or accepts live payment information.
+enum PrivateFirefoxDemo: String, Sendable {
+    case disabled = "demo:disabled", confirmed = "demo:confirmed"
+    case alreadyConfirmed = "demo:already-confirmed", unknown = "demo:unknown"
+
+    static let terms = "shop.example|flat-stone-34-white|1|5900|0|531|6431|USD|home-demo|test-wallet|once"
+
+    init(receipt: Data, authorized: Bool) throws {
+        guard let raw = String(data: receipt, encoding: .ascii), let status = Self(rawValue: raw),
+              authorized ? (status == .confirmed || status == .unknown || status == .alreadyConfirmed)
+                         : (status == .disabled || status == .alreadyConfirmed || status == .unknown) else {
+            throw PrivateFirefoxError.disconnected
+        }
+        self = status
+    }
 }
 
 enum PrivateFirefoxStatus: UInt8, Sendable {
@@ -117,7 +165,7 @@ func privateFirefoxPairingAddress(_ qr: String) -> String? {
 
 // Only validated, purpose-bound challenges reach the biometric prompt.
 struct PrivateFirefoxChallenge: Sendable {
-    enum Purpose: Sendable { case pair(Data), session, card(String), assignCard, identity(String), assignIdentity }
+    enum Purpose: Sendable { case pair(Data), session, card(String), assignCard, identity(String), assignIdentity, demo }
     let purpose: Purpose
     private let packet: Data
 
@@ -132,6 +180,14 @@ struct PrivateFirefoxChallenge: Sendable {
     fileprivate init(shortcut: Data, purpose: Purpose) {
         self.purpose = purpose
         packet = shortcut
+    }
+
+    init(demo: Data) throws {
+        guard demo.first == UInt8(ascii: "Z"), demo.dropFirst(33).elementsEqual(PrivateFirefoxDemo.terms.utf8) else {
+            throw PrivateFirefoxError.authentication
+        }
+        purpose = .demo
+        packet = demo
     }
 
     func proof(publicKey: Data, sign: (Data) throws -> Data) throws -> Data {
@@ -166,6 +222,11 @@ struct PrivateFirefoxWire {
 
     init(legacy: Bool = false) { self.legacy = legacy }
 
+    func startup(_ item: PrivateFirefoxProduct, demo: Bool) throws -> Data {
+        guard !legacy, sequence == 0, item.isDemo == demo else { throw PrivateFirefoxError.unavailable }
+        return Data([UInt8(ascii: "L"), 0, 0, 0, 0]) + Data(item.path.utf8)
+    }
+
     static func length(_ header: Data) throws -> Int {
         let count = Int(header.firstUInt32)
         guard header.count == 4, (1...maxPacket).contains(count) else { throw PrivateFirefoxError.disconnected }
@@ -195,6 +256,7 @@ struct PrivateFirefoxWire {
             return packet
         }
         switch command {
+        case .listing(let item): return try startup(item, demo: false)
         case .frame: return Data([sequence == 0 && !legacy ? UInt8(ascii: "Q") : UInt8(ascii: "F")])
         case .close: throw PrivateFirefoxError.disconnected
         case .tap(let x, let y): return try point(UInt8(ascii: "T"), x, y)

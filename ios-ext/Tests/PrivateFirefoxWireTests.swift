@@ -438,6 +438,62 @@ struct PrivateFirefoxWireTests {
         precondition(Identity.pairing == .absent && Stream.replies.isEmpty)
     }
 
+    static func checkout() async throws {
+        let demo = PrivateFirefoxProduct("item/v1/sandbox/flat-stone-34-white/1")!
+        let real = PrivateFirefoxProduct("item/v1/homedepot/329867052/1")!
+        let amount = "shop.example|flat-stone-34-white|1|5900|0|531|6431|USD|home-demo|test-wallet|once"
+        let challenge = bytes("Z") + Sample.nonce + bytes(amount)
+        let first = Data([76,0,0,0,0]) + bytes(demo.path)
+        var wire = Wire()
+        rejects(try wire.request(.listing(demo)))
+        rejects(try wire.startup(real, demo: true))
+        rejects(try Wire(legacy: true).startup(demo, demo: true))
+        _ = try wire.reply(Sample.frame(), to: .listing(real))
+        rejects(try wire.request(.listing(real)))
+        rejects(try wire.startup(demo, demo: true))
+        rejects(try wire.shortcutChallenge(challenge, for: .card))
+        rejects(try PrivateFirefoxChallenge(handshake: challenge, pairing: nil))
+        for index in [0] + Array(33..<challenge.count) {
+            var changed = challenge
+            changed[index] ^= 1
+            rejects(try PrivateFirefoxChallenge(demo: changed))
+        }
+        rejects(try PrivateFirefoxChallenge(demo: challenge + bytes("!")))
+        rejects(try PrivateFirefoxChallenge(demo: Sample.card))
+        func connected(_ next: [Data?]) async throws -> PrivateFirefoxClient {
+            let client = PrivateFirefoxClient()
+            Stream.replies = [Sample.session, Sample.ack] + next
+            try await client.connect()
+            Identity.signed = []; Stream.writes = []
+            return client
+        }
+        let approved = try await connected([challenge, bytes("demo:confirmed")])
+        let outcome = try await approved.runDemo(demo)
+        precondition(outcome == .confirmed && Identity.signed == [Sample.domain + challenge])
+        precondition(Stream.writes == [first, bytes("Z") + Sample.signature])
+        await fails(.disconnected) { try await approved.runDemo(demo) }
+        for status in [PrivateFirefoxDemo.disabled, .alreadyConfirmed, .unknown] {
+            let client = try await connected([bytes(status.rawValue)])
+            let result = try await client.runDemo(demo)
+            precondition(result == status && Identity.signed.isEmpty && Stream.writes == [first])
+        }
+        let unsolicited = try await connected([bytes("demo:confirmed")])
+        await fails(.disconnected) { try await unsolicited.runDemo(demo) }
+        precondition(Identity.signed.isEmpty)
+        let tamper = try await connected([bytes("Z") + Sample.nonce + bytes(amount.replacingOccurrences(of: "white", with: "black"))])
+        await fails(.authentication) { try await tamper.runDemo(demo) }
+        precondition(Identity.signed.isEmpty && Stream.writes == [first])
+        let stopped = try await connected([challenge])
+        Identity.hold = true; Identity.prompt = nil
+        let order = Task { try await stopped.runDemo(demo) }
+        await until { Identity.prompt != nil }
+        await fails(.busy) { try await stopped.runDemo(demo) }
+        stopped.close(); Identity.prompt?(.success(()))
+        await fails(.disconnected) { try await order.value }
+        Identity.hold = false; Identity.prompt = nil
+        precondition(Stream.writes == [first])
+    }
+
     static func main() async throws {
         namesAndPairing()
         try framingAndChallenges()
@@ -446,7 +502,8 @@ struct PrivateFirefoxWireTests {
         try await shortcutSetup()
         try await identities()
         try await refusedCards()
+        try await checkout()
         try await cancellation()
-        print("Private Firefox wire and cancellation tests passed")
+        print("Private Firefox wire, checkout, challenge separation and cancellation tests passed")
     }
 }

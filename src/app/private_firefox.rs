@@ -1,13 +1,52 @@
-//! The transcript can suggest one DNS name. Enrollment and device selection
+//! The transcript can suggest one DNS name or a public catalog identifier. Enrollment and device selection
 //! are Settings-only, and no callback carries native browser data into GPUI.
 use super::{MobileApp, Screen};
 use gpui::{App, Context, Window};
 
 const REVIEW: &str = "jcode-private://review/";
 
+/// Accept the exact catalog grammar shared with the native sheet and helper.
+/// The item is a variant-specific listing identifier, not a merchant URL.
+fn valid_item(path: &str) -> bool {
+    let Some(suffix) = path.strip_prefix("item/v1/") else {
+        return false;
+    };
+    let mut parts = suffix.split('/');
+    let (Some(store), Some(item), Some(count), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    if !matches!(count.as_bytes(), [b'1'..=b'9']) {
+        return false;
+    }
+    let numeric = !item.starts_with('0') && item.bytes().all(|b| b.is_ascii_digit());
+    match store {
+        "homedepot" => numeric && item.len() == 9,
+        "amazon" => {
+            item.len() == 10
+                && item
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        }
+        "walmart" => numeric && (5..=15).contains(&item.len()),
+        "target" => numeric && item.len() == 8,
+        "sandbox" => item == "flat-stone-34-white" && count == "1",
+        _ => false,
+    }
+}
+
+pub(crate) fn review_target(url: &str) -> Option<&str> {
+    let path = url.strip_prefix("jcode-private://")?;
+    if path.len() <= 120 && valid_item(path) {
+        return Some(path);
+    }
+    review_host(url)
+}
+
 /// Parse exactly the form printed by the companion. Don't normalize a URL
 /// into a different origin. The native bridge checks the host again.
-pub(crate) fn review_host(url: &str) -> Option<&str> {
+fn review_host(url: &str) -> Option<&str> {
     let host = url.strip_prefix(REVIEW)?;
     let (_, tld) = host.rsplit_once('.')?;
     (host.len() <= 120
@@ -25,9 +64,9 @@ pub(crate) fn review_host(url: &str) -> Option<&str> {
     .then_some(host)
 }
 
-pub(crate) fn review_tap(host: &str, window: &Window, cx: &mut App) {
+pub(crate) fn review_tap(target: &str, window: &Window, cx: &mut App) {
     if let Some(Some(app)) = window.root::<MobileApp>() {
-        app.update(cx, |app, cx| app.private_firefox(Some(host), cx));
+        app.update(cx, |app, cx| app.private_firefox(Some(target), cx));
     }
 }
 
@@ -59,16 +98,16 @@ pub(super) fn available() -> bool {
     }
 }
 
-fn present(_host: Option<&str>) -> bool {
+fn present(_target: Option<&str>) -> bool {
     #[cfg(target_os = "ios")]
     {
         let Some(call) = bridge() else { return false };
-        let Ok(host) = _host.map(std::ffi::CString::new).transpose() else {
+        let Ok(target) = _target.map(std::ffi::CString::new).transpose() else {
             return false;
         };
         // SAFETY: the string lives across this call. Only the Settings button
         // below can pass a null pointer to the enrollment-capable sheet.
-        unsafe { call(host.as_ref().map_or(std::ptr::null(), |s| s.as_ptr())) == 1 }
+        unsafe { call(target.as_ref().map_or(std::ptr::null(), |s| s.as_ptr())) == 1 }
     }
     #[cfg(not(target_os = "ios"))]
     {
@@ -77,9 +116,9 @@ fn present(_host: Option<&str>) -> bool {
 }
 
 impl MobileApp {
-    pub(super) fn private_firefox(&mut self, host: Option<&str>, cx: &mut Context<Self>) {
+    pub(super) fn private_firefox(&mut self, target: Option<&str>, cx: &mut Context<Self>) {
         if !matches!(
-            (&self.screen, host),
+            (&self.screen, target),
             (Screen::Settings, None) | (Screen::Chat, Some(_))
         ) {
             return;
@@ -96,7 +135,7 @@ impl MobileApp {
             self.close_camera();
             self.dismiss_attach_menu();
             self.blur_on_render = true;
-            if !present(host) {
+            if !present(target) {
                 self.toast("Close the open sheet and try Private Firefox again.");
             }
         }
@@ -165,12 +204,14 @@ mod tests {
 
     #[gpui::test]
     fn private_firefox_chat_tap_never_dispatches_to_the_os(cx: &mut TestAppContext) {
-        let (view, cx) = navigation_coverage::mount(cx);
         for (id, link, review) in [
             (1, "jcode-private://pair/shop.example", false),
             (2, "jcode-private://review/shop.example?fill=1", false),
-            (3, "jcode-private://review/shop.example", true),
+            (3, "jcode-private://item/v1/target/12345678/1?pay", false),
+            (4, "jcode-private://item/v1/homedepot/329867052/1", true),
+            (5, "jcode-private://review/shop.example", true),
         ] {
+            let (view, cx) = navigation_coverage::mount(cx);
             view.update(cx, |app, cx| {
                 app.session.apply_synced_messages(
                     serde_json::from_value(serde_json::json!([
@@ -183,7 +224,9 @@ mod tests {
             navigation_coverage::draw(cx);
             view.read_with(cx, |app, _| assert!(app.test_toast().is_none()));
             let entry = cx
-                .debug_bounds(["entry-1", "entry-2", "entry-3"][id as usize - 1])
+                .debug_bounds(
+                    ["entry-1", "entry-2", "entry-3", "entry-4", "entry-5"][id as usize - 1],
+                )
                 .unwrap();
             let pos = point(entry.left() + px(26.), entry.top() + px(15.));
             for phase in [TouchPhase::Started, TouchPhase::Ended] {
@@ -198,6 +241,43 @@ mod tests {
                 assert_eq!(app.session.transcript.len(), 1);
             });
             assert!(cx.cx.opened_url().is_none());
+        }
+    }
+
+    #[test]
+    fn product_review_is_not_an_arbitrary_url_or_action() {
+        for path in [
+            "item/v1/homedepot/329867052/1",
+            "item/v1/walmart/12345/3",
+            "item/v1/amazon/B0A1B2C3D4/2",
+            "item/v1/target/12345678/9",
+            "item/v1/sandbox/flat-stone-34-white/1",
+        ] {
+            assert_eq!(
+                review_target(&format!("jcode-private://{path}")),
+                Some(path)
+            );
+            assert!(review_target(&format!("jcode-private://review/{path}")).is_none());
+        }
+        for bad in [
+            "item/v1/homedepot/329867052/1#x",
+            "item/v1/homedepot/329867052/1?token",
+            "item/v1/amazon/0123456789/0",
+            "item/v1/amazon/AAAAA%2fBB/2",
+            "item/v1/walmart/0000000/1",
+            "item/v1/walmart/12345/01",
+            "item/v1/walmart/12345/10",
+            "item/v1/target/12345678/1/",
+            "item/v1/target/12345678/１",
+            "item/v1/sandbox/flat-stone-34-white/2",
+            "item/v1/example.com/12345/1",
+            "item/v2/target/12345678/1",
+            "review/item/v1/target/12345678/1",
+        ] {
+            assert!(
+                review_target(&format!("jcode-private://{bad}")).is_none(),
+                "{bad}"
+            );
         }
     }
 
