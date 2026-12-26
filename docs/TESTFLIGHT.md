@@ -11,6 +11,10 @@ tester access. Check App Store Connect for current availability and expiration.
 - Hosted workspace: 1,694 passed, 25 ignored. Clippy passed with warnings. Tests covered recent phone prompts, per-account separation, folder ranking, paging, draft retention and accessibility settings. No physical iPhone test.
 - Verified all four signed arm64 binaries and replayed three full-phone Linux GPUI comparisons against #126: ranked projects, Show more below the seventh project and the expanded list. The staged two-note bundle matched the reviewed files, SHA-256 `5fca07d1541b55c7c1e3bf5046731bdd2f14b9f55780a4d13957f0837910e8c8`.
 - At 02:25:07 UTC the watcher announced the build internally in Discord message `1586208210128347196`. Verified both notes, all three captions and the SHA-256 of all three downloaded PNGs. No join link was present.
+- The managed queue submitted the build to TestFlight review at 02:27:16 UTC.
+- **External release.** At 02:27:39 UTC on December 26, 2026, App Store Connect confirmed Public Beta membership and external `IN_BETA_TESTING` for build `fc8a5207-e5a3-4854-ac22-5ecfa8d3e9ab`, mobile source `2b89520ee789ba8525a723b94f916e8a048a1dcb`.
+- Review `APPROVED`. The join link was enabled and the en-US What to Test notes matched both reviewed items. At 02:30:17 UTC the watcher added the link to the same Discord message. Verified both notes and all three captions again. All three downloaded PNGs still matched the reviewed files byte for byte.
+- The independent website preflight has no reviewed recipes for #127. Both #126 and #127 require `jcode_core::provider_block`, absent from published Jcode `1616756c7`. No internal captures or pins were exported to the website.
 
 ## Build 1798248965, Private Firefox return, request timers and Even wearables, December 26, 2026 (UTC)
 
