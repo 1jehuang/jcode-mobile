@@ -56,6 +56,8 @@ def prepare(root, number, notes=None, *, bundle=None, execute=False):
         media = discord_media.unpack(bundle, number)
         notes = bundle['notes']
         if not execute:
+            if 'no_visual' in bundle:
+                print(discord_media.annotated_notes(notes, bundle['no_visual']))
             discord_media.preview(media)
     if notes is not None:
         notes = notes.strip()
@@ -75,7 +77,7 @@ def prepare(root, number, notes=None, *, bundle=None, execute=False):
         if bundle and path.is_file():
             with path.open('rb') as stream:
                 prior = discord_media.read_bundle(stream)
-            if prior.get('ipa_sha256', bundle['ipa_sha256']) != bundle['ipa_sha256']:
+            if 'ipa_sha256' in prior and prior['ipa_sha256'] != bundle.get('ipa_sha256'):
                 raise ValueError('Visuals are for a different signed IPA than the staged build')
         tf.save_state(path, bundle or {'notes': notes}, replace=True)
     print(f'Discord {action} for TestFlight build {number}')
@@ -122,8 +124,8 @@ def check_build(root, build, included, call, webhook, execute):
     external = detail.get('externalBuildState')
     refresh = previous is not None
     if external == 'IN_BETA_TESTING':
-        media = discord_media.public_media(number, root=root)
         refresh = refresh and previous.get('audience') != 'internal'
+        media = discord_media.public_media(number, root=root) if refresh else {}
         if refresh and previous.get('native_ui') and not media.get('files'):
             return  # A missing bundle or a late website gallery must not evict native clips.
         if refresh and (not media or previous.get('visuals_sha256') == discord_media.fingerprint(media)):
@@ -146,18 +148,22 @@ def check_build(root, build, included, call, webhook, execute):
             return
         release = {'build_id': bid, 'build_number': number, 'version': version['version'],
                    'audience': 'internal', 'notes': staged['notes']}
+        if 'no_visual' in staged:
+            release['no_visual'] = staged['no_visual']
     else:
         return
-    content = tf.format_message(release)
     if execute:
         # Public files are resolved again from the reviewed bundle under the delivery lock.
-        tf.deliver(release, content, webhook, root, media=None if release.get('public_link') else media,
+        tf.deliver(release, tf.format_message(release), webhook, root, media=None if release.get('public_link') else media,
                    visuals_only=refresh)
     else:
         if refresh:
             print(f"Update comparisons only on Discord message {previous['message_id']}")
-        print(content)
-        discord_media.preview(media)
+        if release.get('public_link'):
+            tf.preview_public(release, root)
+        else:
+            print(tf.format_message(release))
+            discord_media.preview(media)
 
 
 def poll(root, call, webhook, execute=False, *, config=None):
@@ -188,7 +194,7 @@ def main(argv=None):
     action.add_argument('--enable', action='store_true', help='Start watching future uploads on this host')
     action.add_argument('--poll', action='store_true', help='Drain the public queue and check for new builds')
     action.add_argument('--prepare', metavar='BUILD', help='Stage public-safe internal summary from stdin')
-    action.add_argument('--prepare-visuals', metavar='BUILD', help='Stage reviewed notes, PNGs and MP4 clips from stdin')
+    action.add_argument('--prepare-visuals', metavar='BUILD', help='Stage reviewed JSON with notes, item reasons and optional media')
     action.add_argument('--skip', metavar='BUILD', help='Suppress this build before upload')
     parser.add_argument('--include-current', metavar='BUILD', help='Also include this exact latest build at setup')
     parser.add_argument('--state-dir')

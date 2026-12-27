@@ -9,6 +9,7 @@
   },
   {
     "text": "Pause, skip to a moment or replay the clip.",
+    "no_visual": "The preview can’t open the phone’s video player.",
     "text_only": "The player and its timeline are native controls. The shared phone preview can show the play buttons but cannot open the native player."
   }
 ]

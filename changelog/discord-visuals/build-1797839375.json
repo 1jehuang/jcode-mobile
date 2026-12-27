@@ -14,6 +14,7 @@
   },
   {
     "text": "If iOS asks for microphone access, hold again after answering. Without access, videos record without sound.",
+    "no_visual": "The preview can’t show iPhone microphone permission prompts.",
     "text_only": "The microphone prompt and muted recording indicator are native iOS controls that the offline phone preview does not reproduce."
   }
 ]

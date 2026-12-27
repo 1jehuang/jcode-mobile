@@ -206,25 +206,39 @@ def load_release(build_number, call, *, queued_id=None, for_queue=False):
 
 
 def format_message(release):
+    notes = release['notes']
+    if 'no_visual' in release:
+        notes = discord_media.annotated_notes(notes, release['no_visual'])
     if release.get('audience') == 'internal':
         title = f"{release['version']} (build {release['build_number']})"
         channel = 'iOS TestFlight · **Internal testers only**'
-        return (format_announcement(version=title, channel=channel, notes=release['notes'])
-                if release['notes'] else f'## Jcode Mobile {title}\n{channel}')
+        return (format_announcement(version=title, channel=channel, notes=notes)
+                if notes else f'## Jcode Mobile {title}\n{channel}')
     return format_announcement(
         version=f"{release['version']} (build {release['build_number']})",
-        channel='iOS TestFlight beta', notes=release['notes'],
+        channel='iOS TestFlight beta', notes=notes,
         label='Join the TestFlight beta', link=release['public_link'])
+
+
+def public_announcement(release, root):
+    media, reasons = discord_media.public_material(release['build_number'], root=root, notes=release['notes'])
+    if reasons:
+        release = {**release, 'no_visual': reasons}
+    return release, media
+
+
+def preview_public(release, root):
+    release, media = public_announcement(release, root)
+    print(format_message(release))
+    discord_media.preview(media)
 
 
 def follow_public_beta(build_number, call, webhook=None, execute=False, state_dir=None):
     """Adopt a specific externally submitted build without redistributing it."""
     release = load_release(build_number, call, for_queue=True)
-    content = format_message(release)
     if not execute:
         print('Preview only. Delivery waits for verified external availability.')
-        print(content)
-        discord_media.preview(discord_media.public_media(build_number, root=state_root(state_dir)))
+        preview_public(release, state_root(state_dir))
         return
     if not webhook:
         raise ValueError('Missing DISCORD_RELEASE_WEBHOOK')
@@ -235,12 +249,10 @@ def follow_public_beta(build_number, call, webhook=None, execute=False, state_di
 
 def announce(build_number, call, webhook=None, execute=False, state_dir=None, *, queued_id=None):
     release = load_release(build_number, call, queued_id=queued_id)
-    content = format_message(release)
     if not execute:
-        print(content)
-        discord_media.preview(discord_media.public_media(build_number, root=state_root(state_dir)))
+        preview_public(release, state_root(state_dir))
         return
-    return deliver(release, content, webhook, state_dir, queued_id is not None)
+    return deliver(release, format_message(release), webhook, state_dir, queued_id is not None)
 
 
 def deliver(release, content, webhook, state_dir, queued=False, *, media=None, visuals_only=False):
@@ -276,7 +288,9 @@ def _deliver_locked(receipt, release, content, webhook, queued, media, visuals_o
         if not pending.exists() or json.loads(pending.read_text()) != job_data(build_number, webhook):
             raise ValueError('Queued announcement cancelled or webhook configuration changed')
     if release.get('public_link'):
-        media = discord_media.public_media(build_number, root=receipt.parent)
+        release, media = public_announcement(release, receipt.parent)
+        if 'no_visual' in release:
+            content = format_message(release)
     record = {**release, 'webhook_sha256': webhook_hash(webhook), 'state': 'posting_uncertain'}
     if release.get('public_link') and media.get('files'):
         record['native_ui'] = True

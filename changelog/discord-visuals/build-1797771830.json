@@ -19,6 +19,7 @@
   },
   {
     "text": "New Cloud sessions can be ready to send sooner, and the app picks up computer confirmations faster.",
+    "no_visual": "A screenshot can’t time chat setup or confirmation.",
     "text_only": "A still cannot compare time to send or the wait for a computer to confirm a new chat."
   }
 ]

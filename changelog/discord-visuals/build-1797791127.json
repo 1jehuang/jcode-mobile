@@ -5,6 +5,7 @@
   },
   {
     "text": "Record a video or take a photo from the camera.",
+    "no_visual": "The preview can’t open the iPhone camera.",
     "text_only": "The iOS camera and its capture modes are native controls that the Linux phone preview cannot open."
   },
   {

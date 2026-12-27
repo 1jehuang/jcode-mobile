@@ -29,6 +29,7 @@
   },
   {
     "text": "Tap a web link to open it, or swipe across a wide table to see more columns.",
+    "no_visual": "Screenshots can’t show link taps or sideways swipes.",
     "text_only": "Still images can show a link label and table, but not a browser handoff or the direction of a swipe."
   }
 ]

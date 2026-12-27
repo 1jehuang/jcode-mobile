@@ -37,7 +37,10 @@ one upload per update if several agents are working on it:
    matched conditions and [add a performance graphic](docs/RELEASE_VISUALS.md#performance)
    even if the UI looks identical. Let the recipe generate the multiple and
    **Performance** section. If there is no comparable evidence, give a specific
-   `text_only` reason and do not estimate a speedup. Use the current
+   `text_only` reason and do not estimate a speedup. For **every** item with
+   no comparison, also write a short public `no_visual` sentence (at most 72
+   UTF-16 units) explaining why. Check the Discord preview. Never paste the
+   reason into `text` or Apple’s What to Test. Use the current
    `discord_visuals.py` for both preview and `--reviewed`. Check the
    `public-discord-ui.txt` scope and all UI files for the same Discord post
    **before and after Public Beta promotion**. Upload the exact
@@ -47,8 +50,10 @@ one upload per update if several agents are working on it:
    python3 scripts/asc_upload.py target/ios/JcodeMobile.ipa --discord-visuals-file /path/to/reviewed.json
    ```
 
-   Use `--discord-notes-file /path/to/notes.txt` for a text-only update
-   or when review must finish later. In the latter case finish the comparisons
+   For text-only changes or pending visual review, keep the same item plan
+   and use `--discord-notes-file /path/to/notes.txt` with just the ordered
+   change text, one per line. The uploader adds the reasons for Discord.
+   If review was pending, finish the comparisons
    and use `--prepare-visuals` for that same build and wording. Honor an explicit
    opt-out with `--no-discord` **instead of** either flag. A plain upload still
    triggers a notice. Fix staging failures rather than dropping the flag.

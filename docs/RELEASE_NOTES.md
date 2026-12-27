@@ -9,6 +9,18 @@ sender uploads MP4s as native Discord attachments and verifies their filenames
 and descriptions on readback. A video-only notice has no image embeds. Before
 staging mixed bundles, update both installed release-tool snapshots together.
 
+For **each item without an asset**, give the reviewer the detailed `text_only`
+rationale and readers one brief `no_visual` sentence. Say why a screenshot,
+clip or measurement would not show that change. Aim for a few words (8 to
+72 UTF-16 units, plain text without links). For example:
+
+> Scrolling stays aligned. *No visual: Our preview can’t show native iPhone scrolling.*
+
+Keep both reasons out of `text`. Only `no_visual` goes to Discord, next to that
+item, never to Apple. It follows the same change through Public Beta promotion
+only if the English change list still matches. Items with scenes get no tag.
+Neither deploying the tools nor updating a plan rewrites previous notices.
+
 Use [performance recipes](RELEASE_VISUALS.md#performance) for measured changes,
 including those with no UI difference. They generate the **Performance** section
 and a chart or race from the same values. Keep the method, sample count and raw
@@ -72,8 +84,15 @@ python3 scripts/asc_upload.py target/ios/JcodeMobile.ipa --discord-visuals-file 
 The bundle contains the notes. Its build number and signed IPA digest must
 match before upload. Use `--discord-notes-file /path/to/notes.txt` instead
 for text-only changes or to announce first and finish visual review later.
-For the latter, keep the same words in the coverage plan. Once reviewed, use
-the installed client to preview, then stage it. No new upload is required:
+Both file options require the build’s `changelog/discord-visuals/build-NUMBER.json`
+plan. Check `python3 -S scripts/discord_visuals.py --validate --build NUMBER`.
+Supply only the original summary, one change per line, in the same order.
+Do **not** copy the annotated Discord preview into the upload notes. The uploader
+checks the plan and stages the short reasons separately. For mixed bundles,
+review `discord-notes.txt` alongside the plain `notes.txt` and the media.
+
+If visual review finishes later, use the installed client to preview, then
+stage the reviewed bundle. No new upload is required:
 
 ```sh
 jcode-mobile-testflight-watch --prepare-visuals BUILD < /path/to/reviewed.json

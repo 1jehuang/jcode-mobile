@@ -1,10 +1,12 @@
 [
   {
     "text": "Use buttons, sliders and text fields right inside HTML previews. The first tap works in chat. Tap Open for a full-screen view.",
+    "no_visual": "The preview can’t load interactive web pages.",
     "text_only": "Both Linux phone previews show only a tool row. They do not embed the native web view or route keyboard and touch input into it."
   },
   {
     "text": "Short previews fit their content. Taller pages use most of the available chat space and scroll inside the card.",
+    "no_visual": "The preview can’t show how embedded pages fit.",
     "text_only": "The page height and scrolling come from the native browser, which is absent from the Linux phone preview. A static mockup would not show the actual fit."
   },
   {

@@ -36,18 +36,21 @@ The same offline prerequisites as [public capture](#capture-and-check) apply.
    across items appears once. Use [a video](#gesture-and-animation-recipes) when the
    transition matters. Use `perf-` scenes for measured changes even if the
    frames look identical. Reserve `text_only` for changes that cannot be
-   demonstrated or measured reliably. For example:
+   demonstrated or measured reliably. Pair that detailed rationale with a
+   brief, public `no_visual` sentence (8 to 72 UTF-16 units). Discord shows
+   it next to the change. Do not include it in `text` or on illustrated items.
 
    ```json
    [
      {"text": "Tap an image to zoom in place.", "scenes": ["tap-to-zoom"]},
-     {"text": "Earlier microphone capture.", "text_only": "The waveform cannot show the first retained sample and we have no matched audio timings."}
+     {"text": "Earlier microphone capture.", "no_visual": "A screenshot can’t time the microphone.", "text_only": "The waveform cannot show the first retained sample and we have no matched audio timings."}
    ]
    ```
 
    If **every** item is text-only, omit the source pins and recipes, run
    `python3 -S scripts/discord_visuals.py --validate --build NUMBER` and use
-   `--discord-notes-file` with the same words. Do not create a placeholder
+   `--discord-notes-file` with only the original change text, one item per
+   line. The uploader adds the reasons for Discord. Do not create a placeholder
    picture. Keep internal plans and source pins out of public exports.
 
 3. For each **UI** scene use `changelog/discord-visuals/build-<number>/<slug>.json`

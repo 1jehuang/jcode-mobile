@@ -14,7 +14,11 @@ import discord_media
 from release_visuals import common, gestures, performance, performance_spec, previews, render, video
 
 
-def coverage(items, slugs):
+def explanations(items):
+    return {str(i): item['no_visual'] for i, item in enumerate(items, 1) if 'no_visual' in item}
+
+
+def coverage(items, slugs, *, verbose=True):
     """The plan is also the announcement copy, so a forgotten bullet fails review."""
     if not isinstance(items, list) or not items:
         raise ValueError('List every change in announcement order')
@@ -22,31 +26,58 @@ def coverage(items, slugs):
     for i, item in enumerate(items, 1):
         text = item.get('text') if isinstance(item, dict) else None
         if (not isinstance(text, str) or not text.strip() or common.PRIVATE.search(text)
+                or len(text.splitlines()) != 1 or '**Performance**' in text or '**What changed**' in text
                 or re.search(r'[@<>]|://', text)):
             raise ValueError(f'Item {i}: expected one public-safe change')
         notes.append(text.strip())
-        if set(item) == {'text', 'text_only'}:
+        if set(item) == {'text', 'text_only', 'no_visual'}:
             reason = item['text_only']
             if not isinstance(reason, str) or len(reason.strip()) < 12 or common.PRIVATE.search(reason):
                 raise ValueError(f'Item {i}: explain why a comparison would be misleading')
-            print(f'  {i}. Text only: {reason}')
+            if verbose:
+                print(f'  {i}. Text only')
             continue
         scenes = item.get('scenes')
         if (set(item) != {'text', 'scenes'} or not isinstance(scenes, list) or not scenes
                 or any(not isinstance(s, str) or s not in slugs for s in scenes)):
-            raise ValueError(f'Item {i}: list matching scenes or provide a text_only reason')
+            raise ValueError(f'Item {i}: list scenes or provide text_only and a brief public no_visual reason')
         ordered.extend(scenes)
-        print(f"  {i}. {', '.join(scenes)}")
+        if verbose:
+            print(f"  {i}. {', '.join(scenes)}")
     missing = set(slugs) - set(ordered)
     if missing:
         raise ValueError('Unassigned comparisons: ' + ', '.join(sorted(missing)))
     notes = '\n'.join(notes)
     if len(notes) > 4000:
         raise ValueError('Shorten the Discord summary')
+    reasons = explanations(items)
+    if reasons:
+        discord_media.annotated_notes(notes, reasons)
     return notes, list(dict.fromkeys(ordered))
 
 
-def plan(build, pins):
+def reviewed_reasons(number, notes):
+    """Bind each explanation to the exact ordered change list before uploading."""
+    if not re.fullmatch('[0-9]+', number):
+        return {}  # Dotted legacy versions have no numeric coverage plan.
+    root = previews.INTERNAL_SCENES
+    build = f'build-{number}'
+    items = json.loads((root / f'{build}.json').read_bytes())
+    slugs = {path.stem for path in (root / build).glob('*.json')}
+    expected, _ = coverage(items, slugs, verbose=False)
+    changes = notes.strip().split('**Performance**', 1)[0].strip()
+    if changes.startswith('**What changed**\n'):
+        changes = changes.partition('\n')[2]
+    if _changes(changes) != _changes(expected):
+        raise ValueError('Discord notes do not match the reviewed changes in order')
+    return explanations(items)
+
+
+def _changes(notes):
+    return [re.sub(r'^[-*+•]\s+', '', line.strip()) for line in notes.splitlines() if line.strip()]
+
+
+def plan(build, pins, *, items=None):
     root = previews.INTERNAL_SCENES
     if not re.fullmatch(r'build-[0-9]+', build):
         raise ValueError('Expected a numeric TestFlight build in the coverage file name')
@@ -54,7 +85,9 @@ def plan(build, pins):
     paths = sorted((root / build).glob('*.json'))
     scenes = render.recipes(paths, pins, internal=True) if paths else []
     by_slug = {path.stem: (path, scene) for path, scene in scenes}
-    notes, order = coverage(json.loads((root / f'{build}.json').read_bytes()), by_slug)
+    if items is None:
+        items = json.loads((root / f'{build}.json').read_bytes())
+    notes, order = coverage(items, by_slug)
     selected = [by_slug[slug] for slug in order]
     metrics = [performance_spec.summary(s) for _, s in selected if 'performance' in s]
     if metrics:
@@ -63,12 +96,16 @@ def plan(build, pins):
             raise ValueError('Reserve one Discord slot per chart or clip and one for any app stills')
         # Keep the human changes in order. Each shared benchmark appears once,
         # in first-reference order, even if the image or clip is unavailable.
-        changes = [re.sub(r'^[-*+•]\s+', '', line) for line in notes.splitlines()]
+        changes = _changes(notes)
         section = '**Performance**\n' + '\n'.join(metrics)
         notes = '**What changed**\n- ' + '\n- '.join(changes) + '\n\n' + section
         if len(notes.encode('utf-16-le')) > 2 * 1900:
             raise ValueError('Shorten the announcement so Discord will not truncate the measurements')
         print(notes)
+    reasons = explanations(items)
+    if reasons:
+        print('Discord preview:')
+        print(discord_media.annotated_notes(notes, reasons))
     return notes, selected
 
 
@@ -150,18 +187,22 @@ def compose(website, folders, pins):
     return sorted(cards + singles, key=lambda item: order[item[0]['slug']])
 
 
-def package(build, ipa_sha256, notes, cards, review, output, *, internal_only=False):
+def package(build, ipa_sha256, notes, cards, review, output, *, internal_only=False, no_visual=None):
     encoded = []
     for meta, data in cards:
         kind = 'mp4' if data[4:8] == b'ftyp' else 'png'
         encoded.append({**meta, kind: base64.b64encode(data).decode('ascii')})
     bundle = {'schema': 2 if any('mp4' in c for c in encoded) else 1, 'build_number': build[6:],
               'ipa_sha256': ipa_sha256, 'notes': notes, 'reviewed': True, 'cards': encoded}
+    if no_visual:
+        bundle['no_visual'] = no_visual
     if not internal_only and any(not c['slug'].startswith('perf-') for c in encoded):
         bundle['public_discord_ui'] = True
     media = discord_media.unpack(bundle, build[6:])
     files = {name: data for name, data in media['files']}
     files['notes.txt'] = (notes + '\n').encode()
+    if no_visual:
+        files['discord-notes.txt'] = (discord_media.annotated_notes(notes, no_visual) + '\n').encode()
     # Changing scope between preview and --reviewed requires a fresh review.
     if bundle.get('public_discord_ui'):
         files['public-discord-ui.txt'] = (
@@ -220,7 +261,8 @@ def main(argv=None):
         if not builds:
             raise ValueError('No internal announcement plans found')
         for build in builds:
-            notes, scenes = plan(build, pins)
+            items = json.loads((root / f'{build}.json').read_bytes())
+            notes, scenes = plan(build, pins, items=items)
             if args.validate:
                 continue
             if not scenes:
@@ -235,7 +277,7 @@ def main(argv=None):
                     folders = [performance.render(path, scene, pins, Path(tmp)) for path, scene in scenes]
                     cards = compose(args.website, folders, pins)
             package(build, pins[build]['ipa_sha256'], notes, cards, args.review, args.output,
-                    internal_only=args.internal_visuals_only)
+                    internal_only=args.internal_visuals_only, no_visual=explanations(items))
     except (ImportError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         parser.error(str(error))
 

@@ -1,10 +1,12 @@
 [
   {
     "text": "Open a project from Common repos and start typing sooner while your computer connects.",
+    "no_visual": "The preview can’t time your computer’s connection.",
     "text_only": "The editor, loading artwork and animation are unchanged. A recorded preview cannot measure the first cold tap on a phone or the computer connection time."
   },
   {
     "text": "Forked sessions load their conversation history sooner on your computer and in Cloud.",
+    "no_visual": "Fork loading time depends on your connection and chat size.",
     "text_only": "The conversation looks the same. How quickly a fork is ready depends on the computer, the network and the size of the conversation, which a scripted preview cannot establish."
   }
 ]

@@ -24,10 +24,12 @@ import post_discord_release as discord
 import testflight_release as tf
 import testflight_watch as watch
 from test_discord_gallery_release import CARD
-from test_testflight_release import BUILD, BUILD_ID, FakeASC, MEMBERS, PUBLIC_LINK, WEBHOOK
+from test_testflight_release import BUILD, BUILD_ID, FakeASC, MEMBERS, NOTES, PUBLIC_LINK, WEBHOOK
 from test_testflight_watch_release import feed
 
 
+REASON = 'The preview can’t show native iPhone scrolling.'
+CHANGES = ['More room for tabs.', 'Scrolling feels smoother.']
 FFMPEG = shutil.which('ffmpeg')
 
 
@@ -75,7 +77,8 @@ class ReviewTests(unittest.TestCase):
     def test_all_items_accounted_for_in_notes_order(self):
         items = [{'text': 'Zoom a reply.', 'scenes': ['zoom', 'pan']},
                  {'text': 'Tap to fit.', 'scenes': ['zoom']},
-                 {'text': 'Faster sync.', 'text_only': 'Timing has no visual difference.'}]
+                 {'text': 'Faster sync.', 'text_only': 'Timing has no visual difference.',
+                  'no_visual': 'A still cannot show elapsed time.'}]
         self.assertEqual(visuals.coverage(items, {'pan', 'zoom'}),
                          ('Zoom a reply.\nTap to fit.\nFaster sync.', ['zoom', 'pan']))
         for missing in [{'text': 'An uncovered change.'}, {'text': 'Header.', 'scenes': []},
@@ -86,12 +89,53 @@ class ReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Unassigned'):
             visuals.coverage(items, {'pan', 'zoom', 'extra'})
 
+    def test_public_reason_is_required_plain_and_bounded_in_utf16(self):
+        change = dict(text=CHANGES[1], text_only='Requires a physical device.')
+        for reason in ('12345678', 'abcde ' * 11 + 'abcd📱'):
+            self.assertEqual(visuals.coverage([dict(change, no_visual=reason)], set()), (CHANGES[1], []))
+        for fields in [{}, *[dict(no_visual=value) for value in (
+                None, 12345678, '', 'Too few', 'abcde ' * 11 + 'abcde📱', 'Hidden\nsecond line',
+                '**Bold text**', '@everyone', 'Private /home/name', 'https://example.org')]]:
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                visuals.coverage([dict(change, **fields)], set())
+        with self.assertRaises(ValueError):
+            visuals.coverage([dict(text=CHANGES[0], scenes=['header'], no_visual=REASON)], {'header'})
+
+    def test_reviewed_mixed_bundle_keeps_reasons_separate_from_notes(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(visuals.previews, 'INTERNAL_SCENES', root))
+        (root / 'sources.json').write_text('{}')
+        pins = {BUILD_ID: {'ipa_sha256': 'b' * 64}}
+        self.enterContext(patch.object(visuals.previews, 'internal_sources', return_value=pins))
+        recipe = root / BUILD_ID / 'header.json'
+        recipe.parent.mkdir()
+        recipe.write_text('{}')
+        self.enterContext(patch.object(visuals.render, 'recipes', return_value=[(recipe, {})]))
+        self.enterContext(patch.object(visuals, 'checked_pair', return_value=root))
+        meta = card()
+        image = base64.b64decode(meta.pop('png'))
+        self.enterContext(patch.object(visuals, 'compose', return_value=[(meta, image)]))
+        items = [dict(text=CHANGES[0], scenes=['header']),
+                 dict(text=CHANGES[1], text_only='Requires a physical device.', no_visual=REASON)]
+        (root / f'{BUILD_ID}.json').write_text(json.dumps(items))
+        args = ['--build', BUILD, '--captures', str(root), '--review', str(root / 'review')]
+        output = root / 'bundle.json'
+        visuals.main(args)
+        visuals.main([*args, '--reviewed', '--output', str(output)])
+        preview = (root / 'review' / 'discord-notes.txt').read_text()
+        self.assertIn(f'{CHANGES[1]} *No visual: {REASON}*', preview.splitlines()[-1])
+        reviewed = json.loads(output.read_text())
+        self.assertEqual(reviewed['notes'], '\n'.join(CHANGES))
+        self.assertEqual(reviewed['no_visual'], {'2': REASON})
+        self.assertNotIn(items[1]['text_only'], output.read_text())
+
     def test_wholly_text_only_build_must_explain_every_item_and_cannot_package(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(visuals.previews, 'INTERNAL_SCENES', root))
         self.enterContext(contextlib.redirect_stderr(io.StringIO()))
         plan = root / f'{BUILD_ID}.json'
-        plan.write_text(json.dumps([dict(text='Faster sync.', text_only='A still cannot show elapsed time.')]))
+        plan.write_text(json.dumps([dict(text='Faster sync.', text_only='Timing has no visual difference.',
+                                              no_visual='A still cannot show elapsed time.')]))
         visuals.main(['--validate'])
         with self.assertRaises(SystemExit):
             visuals.main(['--build', BUILD, '--review', str(root / 'cards'), '--captures', str(root)])
@@ -377,6 +421,7 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(method, 'POST')
         self.assertNotIn('https:', json.dumps(payload))
         self.assertIn('Internal testers only', payload['content'])
+        self.assertNotIn('No visual:', payload['content'])
         self.assertEqual(len(files), 2)
         self.assertEqual(payload['embeds'], media.unpack(staged, BUILD)['embeds'])
         for i, (name, data) in enumerate(files):
@@ -428,6 +473,43 @@ class DeliveryTests(unittest.TestCase):
                       public_discord_ui=True, cards=list(cards))
         watch.prepare(self.root, BUILD, bundle=staged, execute=True)
         return media.unpack(staged, BUILD, public_ui_only=True)
+
+    def check_reason_promotion(self, apple_changes, *, matches):
+        plain = '**What changed**\n- ' + '\n- '.join(CHANGES)
+        staged = dict(bundle(), cards=[card()], public_discord_ui=True,
+                      notes=plain + '\n\n**Performance**\n- Sync takes less time.',
+                      no_visual={'2': REASON})
+        apple = self.asc.responses[NOTES][1]['data'][1]['attributes']
+        raw = '**What changed**\n- ' + '\n- '.join(apple_changes)
+        apple['whatsNew'] = '\n' + raw + '  '
+        watch.prepare(self.root, BUILD, bundle=staged, execute=True)
+        self.poll()
+        self.poll()
+        self.assertEqual([c[0] for c in self.calls], ['POST'])
+        _, post, files = self.calls[0]
+        self.assertEqual(len(files), 1)
+        annotated = plain + f' *No visual: {REASON}*'
+        self.assertIn(annotated + '\n', post['content'])
+        self.assertEqual(post['content'].count('No visual:'), 1)
+        self.public()
+        self.assertEqual(tf.load_release(BUILD, self.asc)['notes'], raw)
+        self.poll()
+        self.poll()
+        self.assertEqual([c[0] for c in self.calls], ['POST', 'PATCH'])
+        public = self.calls[1][1]['content']
+        self.assertIn(PUBLIC_LINK, public)
+        self.assertIn((annotated if matches else raw) + '\n', public)
+        self.assertEqual(public.count('No visual:'), int(matches))
+        self.assertNotIn('**Performance**', public)
+        self.assertEqual(self.message['attachments'], post['attachments'])
+        self.assertEqual(self.message['embeds'], post['embeds'])
+        self.assertEqual(apple['whatsNew'], '\n' + raw + '  ')
+
+    def test_public_reason_survives_matching_apple_copy_without_performance(self):
+        self.check_reason_promotion(CHANGES, matches=True)
+
+    def test_public_reason_never_follows_reordered_apple_copy(self):
+        self.check_reason_promotion(CHANGES[::-1], matches=False)
 
     def test_keep_mixed_files_on_public_promotion_even_with_gallery_and_lost_receipt(self):
         original = self.stage_ui(card(), clip(), card('menu', 'blue'))

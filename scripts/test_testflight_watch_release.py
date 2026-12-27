@@ -7,9 +7,14 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from types import SimpleNamespace
 from urllib.error import HTTPError
 from urllib.parse import unquote
 
+import asc_upload
+import discord_media
+import discord_visuals
+import testflight_external
 import testflight_release as tf
 import testflight_watch as watch
 from test_testflight_release import BUILD, BUILD_ID, FakeASC, MEMBERS, NOTES, PUBLIC_LINK, WEBHOOK
@@ -96,6 +101,85 @@ class WatchTests(unittest.TestCase):
         self.assertIn('- Smoother animation', content)
         self.assertNotIn('http', content)
         self.assertNotIn('Smoother animation', self.out.getvalue())
+
+    def test_text_only_upload_is_annotated_on_discord_but_not_in_apple_notes(self):
+        self.enable()
+        folder = self.root.parent
+        client = folder / 'client'
+        client.mkdir()
+        (client / 'managed-host').touch()
+        items = [dict(text='Scrolling stays aligned.', text_only='Internal WebKit rationale.',
+                      no_visual='The preview cannot show native scrolling.'),
+                 dict(text='Dictation starts sooner.', text_only='Private timing rationale.',
+                      no_visual='A screenshot cannot time the microphone.')]
+        (folder / f'{BUILD_ID}.json').write_text(json.dumps(items))
+        notes = '- Scrolling stays aligned.\n- Dictation starts sooner.'
+        summary = folder / 'notes.txt'
+        summary.write_text(notes + '\n')
+        with (patch.object(discord_visuals.previews, 'INTERNAL_SCENES', folder),
+              patch.object(Path, 'home', return_value=folder),
+              patch.object(tf, 'state_root', return_value=client),
+              patch.object(tf.subprocess, 'run') as ssh):
+            asc_upload.stage_discord(tf.APP, BUILD, summary, blob=b'ipa')
+        self.assertEqual(ssh.call_args.args[0][-3:], ['--prepare-visuals', BUILD, '--execute'])
+        payload = ssh.call_args.kwargs['input']
+        self.assertEqual(json.loads(payload), {'build_number': BUILD, 'notes': notes,
+                         'no_visual': {'1': items[0]['no_visual'], '2': items[1]['no_visual']}})
+        self.assertNotIn('rationale', payload)
+        args = ['--prepare-visuals', BUILD, '--state-dir', str(self.root)]
+        with patch('sys.stdin', io.StringIO(payload)):
+            self.assertEqual(watch.main(args), 0)
+        self.assertFalse((self.root / f'{BUILD_ID}.notes').exists())
+        expected = '\n'.join(f"- {item['text']} *No visual: {item['no_visual']}*" for item in items)
+        self.assertIn(expected, self.out.getvalue())
+        with patch('sys.stdin', io.StringIO(payload)):
+            self.assertEqual(watch.main([*args, '--execute']), 0)
+        build = SimpleNamespace(number=BUILD, bid=BUILD_ID)
+        self.assertEqual(testflight_external.public_notes(self.root, build), notes)
+        self.poll()
+        self.poll()
+        self.post.assert_called_once()
+        self.assertIn(expected, self.post.call_args.args[1])
+        self.assertEqual(self.post.call_args.kwargs, {})
+        self.asc.responses[NOTES][1]['data'][1]['attributes']['whatsNew'] = notes
+        tf.announce(BUILD, self.asc, state_dir=self.root)
+        tf.announce(BUILD, self.asc, WEBHOOK, execute=True, state_dir=self.root)
+        self.edit.assert_called_once()
+        self.assertIn(expected, self.edit.call_args.args[2])
+        receipt = json.loads((self.root / f'{BUILD_ID}.json').read_text())
+        self.assertEqual(receipt['notes'], notes)
+        self.assertEqual(tf.format_message(receipt), self.edit.call_args.args[2])
+        self.assertNotIn('rationale', self.out.getvalue())
+
+    def test_upload_rejects_missing_or_different_item_copy_before_delegation(self):
+        folder = self.root.parent
+        plan = folder / f'{BUILD_ID}.json'
+        notes = folder / 'notes.txt'
+        notes.write_text('First change.\nSecond change.')
+        item = dict(text='First change.', text_only='Needs a microphone.', no_visual='Audio is not visible.')
+        other = dict(item, text='Second change.')
+        with (patch.object(discord_visuals.previews, 'INTERNAL_SCENES', folder),
+              patch.object(watch, 'prepare') as stage):
+            for items in (None, [other, item], [item, dict(other, no_visual='')], [item]):
+                if items is not None:
+                    plan.write_text(json.dumps(items))
+                with self.subTest(items=items), self.assertRaisesRegex(SystemExit, 'Discord staging failed'):
+                    asc_upload.stage_discord(tf.APP, BUILD, notes, blob=b'ipa')
+            stage.assert_not_called()
+
+    def test_invalid_item_metadata_never_reaches_the_host(self):
+        summary = dict(build_number=BUILD, notes='Change.\n\n**Performance**\n- A measurement.',
+                       no_visual={'1': 'The preview cannot measure this.'})
+        with patch.object(tf, 'delegate') as send:
+            for bad in [dict(build_number='103'), dict(text_only='Private reason'), dict(no_visual={}),
+                        dict(notes='📱' * 900), dict(no_visual={'2': 'Wrong item.'}),
+                        dict(no_visual={'01': 'Bad index.'}), dict(no_visual={'1': '@everyone'}),
+                        dict(no_visual={'1': 'https://example.org'}), dict(no_visual={'1': 'bad\nline'})]:
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    watch.prepare(self.root, BUILD, bundle=summary | bad, execute=True)
+            send.assert_not_called()
+        self.assertEqual(discord_media.unpack(summary, BUILD), {})
+        self.assertFalse(self.root.exists())
 
     def test_invalid_or_unavailable_builds_are_not_announced(self):
         self.enable()

@@ -17,6 +17,7 @@
   },
   {
     "text": "Voice messages now send the photos you attached without leaving duplicates in the editor.",
+    "no_visual": "The preview can’t send photos with voice messages.",
     "text_only": "A still image cannot verify which photos were sent or whether the editor removed only those photos. This preview does not record audio or send messages."
   },
   {

@@ -24,6 +24,7 @@
   },
   {
     "text": "Private Firefox explains why it pairs separately from chat and where to scan the code from your trusted computer.",
+    "no_visual": "The preview can’t show the iPhone pairing screen.",
     "text_only": "Pairing instructions are native iPhone controls. The Linux phone preview cannot display the native pairing screen or camera."
   }
 ]

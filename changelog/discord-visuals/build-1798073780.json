@@ -5,6 +5,7 @@
   },
   {
     "text": "After dictating, check Settings → Last dictation for the mic used, time to first audio and the slowest step.",
+    "no_visual": "These details only appear after an iPhone recording.",
     "text_only": "The timing appears only after iOS captures audio. A Linux preview cannot establish the input route or the time to first audio on an iPhone."
   },
   {
@@ -13,6 +14,7 @@
   },
   {
     "text": "Swiping up from the message field now works even if your finger drifts slightly sideways at first.",
+    "no_visual": "A mouse can’t reproduce the missed finger swipe.",
     "text_only": "The missed gesture requires a finger changing direction after touch axis lock. The Linux mouse path already starts dictation in both versions."
   }
 ]

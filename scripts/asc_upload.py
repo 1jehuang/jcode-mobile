@@ -25,6 +25,7 @@ def stage_discord(app_id, build, notes_file, visuals_file=None, *, blob):
     try:
         import testflight_release as tf
         import testflight_watch
+        import discord_visuals
 
         if app_id != tf.APP:
             raise SystemExit("Discord options are only available for the Jcode Mobile app")
@@ -35,16 +36,23 @@ def stage_discord(app_id, build, notes_file, visuals_file=None, *, blob):
                 bundle = discord_media.read_bundle(fh)
             if not isinstance(bundle, dict) or bundle.get('ipa_sha256') != hashlib.sha256(blob).hexdigest():
                 raise ValueError('Visual bundle is for a different signed IPA')
+            if bundle.get('no_visual', {}) != discord_visuals.reviewed_reasons(build, bundle['notes']):
+                raise ValueError('Reviewed Discord explanations changed. Package the visuals again.')
             testflight_watch.prepare(tf.state_root(None), build, bundle=bundle, execute=True)
             return
         notes = None
         if notes_file is not None:
             with open(notes_file, encoding="utf-8") as fh:
                 notes = fh.read()
+            reasons = discord_visuals.reviewed_reasons(build, notes)
+            if reasons:
+                summary = {'build_number': build, 'notes': notes.strip(), 'no_visual': reasons}
+                testflight_watch.prepare(tf.state_root(None), build, bundle=summary, execute=True)
+                return
         testflight_watch.prepare(tf.state_root(None), build, notes, execute=True)
     except Exception:
         # File and host errors may contain sensitive details. Never echo the notes.
-        raise SystemExit("Discord staging failed. Check the notes or reviewed visuals, build and announcement host before retrying.") from None
+        raise SystemExit("Discord staging failed. Check the item plan, notes or reviewed visuals, build and announcement host before retrying.") from None
 
 
 def main(ipa, *, discord_notes_file=None, discord_visuals_file=None, no_discord=False):
@@ -137,9 +145,9 @@ def cli(argv=None):
     parser.add_argument("ipa", metavar="IPA")
     discord = parser.add_mutually_exclusive_group()
     discord.add_argument("--discord-visuals-file", metavar="PATH",
-                         help="Stage a reviewed bundle of public-safe notes and before/after PNGs")
+                         help="Stage reviewed notes and before/after media matching the build plan")
     discord.add_argument("--discord-notes-file", metavar="PATH",
-                         help="Stage a public-safe UTF-8 summary for the internal Discord announcement")
+                         help="Stage plain UTF-8 changes in plan order. Discord adds the reviewed no_visual reasons")
     discord.add_argument("--no-discord", action="store_true", help="Skip Discord announcements for this build")
     return main(**vars(parser.parse_args(argv)))
 

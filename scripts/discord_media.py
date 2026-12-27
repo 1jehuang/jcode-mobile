@@ -17,23 +17,63 @@ MAX_FILE = 10 * 1024 * 1024
 MAX_BUNDLE = 28 * 1024 * 1024  # JSON with up to 20 MiB of base64-encoded media
 
 
+def annotated_notes(notes, reasons):
+    """Only Discord gets these public explanations. Index changes, never metrics."""
+    if (not isinstance(notes, str) or not 1 <= len(notes) <= 4000
+            or not isinstance(reasons, dict) or not reasons
+            or '<!--' in notes or '*No visual:' in notes):
+        raise ValueError('Expected plain changes and per-item no_visual reasons')
+    lines = notes.strip().splitlines()
+    items = []
+    for row, line in enumerate(lines):
+        if line.strip() == '**Performance**':
+            break
+        if line.strip() and line.strip() != '**What changed**':
+            items.append(row)
+    if not reasons.keys() <= {str(i) for i in range(1, len(items) + 1)}:
+        raise ValueError('A no_visual reason must refer to an existing change')
+    for key, reason in reasons.items():
+        if (not isinstance(reason, str) or reason.strip() != reason or not reason.isprintable()
+                or not 8 <= len(reason.encode('utf-16-le')) // 2 <= 72
+                or re.search(r'[@<>*_~`#|/\\\[\]]|\w\.\w|\b(?:sk-|Bearer )|[\w-]{40,}', reason, re.I)):
+            raise ValueError(f'Item {key}: provide a short public no_visual reason (8 to 72, plain text)')
+        row = items[int(key) - 1]
+        lines[row] = lines[row].rstrip() + f' *No visual: {reason}*'
+    rendered = '\n'.join(lines)
+    # Leave room for bullets, build/version, audience and the Public Beta link.
+    if len(rendered.encode('utf-16-le')) // 2 + 2 * len(items) > 1800:
+        raise ValueError('Shorten the Discord summary and no_visual reasons to avoid truncation')
+    return rendered
+
+
 def public_media(number, *, root=None):
-    """Prefer the exact release's reviewed Discord UI, not website thumbnails.
+    return public_material(number, root=root)[0]
+
+
+def public_material(number, *, root, notes=None):
+    """Read approved media and any matching item copy from the same snapshot.
 
     Only the designated TestFlight sender supplies its staging directory. GitHub
     releases, legacy internal bundles and text-only builds still use the gallery.
     """
+    reasons = None
     if root is not None and re.fullmatch(r'[0-9]+', number):
         path = root / f'build-{number}.notes'
         if path.is_file():
             with path.open('rb') as stream:
                 bundle = read_bundle(stream)
-            if isinstance(bundle, dict) and bundle.get('public_discord_ui') is True:
-                media = unpack(bundle, number, public_ui_only=True)
-                if media:
-                    return media
+            reviewed_ui = isinstance(bundle, dict) and bundle.get('public_discord_ui') is True
+            has_copy = notes is not None and isinstance(bundle, dict) and 'no_visual' in bundle
+            if reviewed_ui or has_copy:
+                media = unpack(bundle, number, public_ui_only=reviewed_ui)
+                # Apple's summary can be edited independently. Never transfer
+                # per-item explanations to reordered or rewritten changes.
+                if has_copy and bundle['notes'].split('**Performance**', 1)[0].strip() == notes.strip():
+                    reasons = bundle['no_visual']
+                if reviewed_ui and media:
+                    return media, reasons
     embeds = release_embeds('mobile', f'build-{number}')
-    return {'embeds': embeds} if embeds else {}
+    return ({'embeds': embeds} if embeds else {}), reasons
 
 
 def fingerprint(media):
@@ -261,8 +301,16 @@ def check_mp4(data):
 
 def unpack(bundle, number, *, public_ui_only=False):
     """Revalidate on the client, at the SSH boundary, and when using staged notes."""
+    if isinstance(bundle, dict) and 'no_visual' in bundle:
+        annotated_notes(bundle.get('notes'), bundle['no_visual'])
+        # A reviewed text-only plan has neither files nor an IPA digest. Its
+        # public explanations still travel atomically with the exact build's copy.
+        if set(bundle) == {'build_number', 'notes', 'no_visual'}:
+            if public_ui_only or bundle['build_number'] != number or not re.fullmatch('[0-9]+', number):
+                raise ValueError('Expected reviewed notes for this exact TestFlight build')
+            return {}
     keys = {'schema', 'build_number', 'ipa_sha256', 'notes', 'cards', 'reviewed'}
-    if (not isinstance(bundle, dict) or set(bundle) - {'public_discord_ui'} != keys
+    if (not isinstance(bundle, dict) or set(bundle) - {'public_discord_ui', 'no_visual'} != keys
             or type(bundle.get('public_discord_ui', False)) is not bool
             or type(bundle['schema']) is not int or bundle['reviewed'] is not True or bundle['build_number'] != number
             or not isinstance(bundle['ipa_sha256'], str) or not re.fullmatch('[0-9a-f]{64}', bundle['ipa_sha256'])

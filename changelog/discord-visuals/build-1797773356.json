@@ -13,6 +13,7 @@
   },
   {
     "text": "Swipe-to-talk skips a wait before recording. The mic turns green when iOS confirms it’s listening.",
+    "no_visual": "A screenshot can’t time when recording starts.",
     "text_only": "A still cannot show the time from crossing the swipe threshold to iOS starting microphone capture."
   }
 ]
