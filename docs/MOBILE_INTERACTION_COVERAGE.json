@@ -652,6 +652,24 @@
     {
       "renderer": true,
       "handler": false,
+      "controls": {},
+      "events": {},
+      "owner": "src/app/provider_accounts.rs::marked_account_row",
+      "coverage_scope": "partial",
+      "coverage": [
+        {
+          "kind": "state_model_mocked",
+          "tests": [
+            "src/app/provider_accounts_source_tests.rs::fresh_home_shows_the_first_attempt_not_the_first_or_fullest_login",
+            "src/app/provider_accounts_source_tests.rs::preview_follows_fallback_but_missing_or_ambiguous_usage_stays_unattributed"
+          ],
+          "note": "Synthetic reports exercise the next account, fallback, stale and ambiguous limits, not live routing or VoiceOver."
+        }
+      ]
+    },
+    {
+      "renderer": true,
+      "handler": false,
       "events": {},
       "controls": {
         "debug_selector:literal:account-router": 1
