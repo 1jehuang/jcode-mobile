@@ -510,11 +510,12 @@ impl MobileApp {
         }
     }
 
-    // Closing a paused tab must not lose the draft being held for review.
+    // Closing a paused or linked tab must not lose a draft held for review.
     // The matching account's tab is the only place this can be restored.
     pub(super) fn retain_native_draft(&mut self, tab: u64, cx: &Context<Self>) {
         let Some(chat) = self.synced.chats.get_mut(&tab).filter(|c| {
-            c.native.pending() || c.native.tool_review() || c.native.failed_at.is_some()
+            (self.prefs.follow_ring && !self.prefs.mobile_tab_only && c.session.live)
+                || c.native.pending() || c.native.tool_review() || c.native.failed_at.is_some()
                 || c.native.failed_since.is_some()
                 || (c.session.live && c.native.refreshing)
         }) else {

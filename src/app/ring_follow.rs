@@ -140,11 +140,12 @@ impl MobileApp {
         let on = self.prefs.follow_ring;
         let title = if on { "Sync tabs: On" } else { "Sync tabs: Off" };
         let hint = match (on, &self.ring.status) {
-            (false, _) => "Follow the same chat on your phone and computer.",
-            (true, Some(Update::Connected)) => "Connected to your computer.",
-            (true, Some(Update::NoRelay)) => "No tab relay found. Set it up on your computer.",
-            (true, Some(Update::Unreachable)) => "Can't reach your cloud machine. Trying again.",
-            (true, _) => "Connecting to your cloud machine…",
+            (_, _) if self.prefs.mobile_tab_only => "Tabs close only on this phone while Opening tab is set to Last on phone.",
+            (false, _) => "Follow the same chat. Close a tab here to close matching idle Jcode windows and tabs on your computer.",
+            (true, Some(Update::Connected)) => "Connected. Closing a tab here also closes matching idle Jcode windows and tabs on your computer.",
+            (true, Some(Update::NoRelay)) => "Set up the relay to follow focus. You can still close matching idle Jcode tabs from here.",
+            (true, Some(Update::Unreachable)) => "Trying to reconnect. You can still close matching idle Jcode tabs from here.",
+            (true, _) => "Connecting… Closing a tab here also closes matching idle Jcode windows and tabs on your computer.",
         };
         div()
             .flex()

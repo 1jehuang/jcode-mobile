@@ -64,13 +64,20 @@ pub(in crate::app) fn api(
                     input.read_exact(&mut body).unwrap();
                     let mut expected = json!({"kind":kind,"session_id":"parent"});
                     if kind == "transfer" { expected["text"] = json!("Source draft"); }
-                    assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), expected);
+                    let sent = serde_json::from_slice::<Value>(&body).unwrap();
+                    if kind == "local_close" {
+                        let at = sent["requested_at_ms"].as_u64().unwrap();
+                        assert!(crate::app::sidebar::now_ms().abs_diff(at) < 15_000);
+                        expected["requested_at_ms"] = json!(at);
+                        expected["close_token"] = json!("ab".repeat(16));
+                    }
+                    assert_eq!(sent, expected);
                     if step == LostSubmit {
                         // The computer could have started a session even though
                         // the phone never receives an acknowledgement.
                         continue;
                     }
-                    json!({"command":{"command_id":RECEIPT,"session_id":"parent","kind":kind,"status":"queued"}})
+                    json!({"command":{"command_id":RECEIPT,"session_id":"parent","kind":kind,"target":"local","status":"queued"}})
                 }
                 Queued | Running | Done | Failed => {
                     assert!(headers.starts_with(&format!("GET /v1/mobile/commands/{RECEIPT}?receipt=1 ")));

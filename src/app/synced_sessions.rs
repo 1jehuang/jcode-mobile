@@ -6,6 +6,8 @@ mod account_isolation_tests;
 mod chat;
 #[path = "session_shortcuts.rs"]
 mod shortcuts;
+#[path = "tab_close.rs"]
+mod tab_close;
 #[cfg(test)]
 #[path = "niri_layout_tests.rs"]
 mod niri_layout_tests;

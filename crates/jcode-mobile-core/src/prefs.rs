@@ -18,7 +18,7 @@ pub struct Prefs {
     /// Off by default: a newer laptop focus can hand off to this phone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mobile_tab_only: bool,
-    /// Off by default: ring swipes at the computer also move between chats here.
+    /// Sync tabs: follow focus and request idle computer closes. Off by default.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub follow_ring: bool,
     /// Off by default: connect a ring and glasses to this phone over Bluetooth.

@@ -1373,6 +1373,7 @@ impl MobileApp {
             return;
         };
         if manual {
+            self.share_tab_close(id, cx);
             self.keep_current_tab();
             haptics::play(Haptic::Rigid);
         }
@@ -1526,6 +1527,7 @@ impl MobileApp {
             .child(
                 row("tm-others", "Close other tabs", t.text, many).when(many, |d| {
                     d.on_click(cx.listener(move |this, _, _, cx| {
+                        if this.tab_menu != Some(id) || !this.tab_order.contains(&id) { return; }
                         close(this, cx);
                         this.focus_tab(id, cx);
                         for other in this.tab_order.clone() {
@@ -1538,6 +1540,7 @@ impl MobileApp {
             )
             .child(row("tm-close", "Close tab", t.error, many).when(many, |d| {
                 d.on_click(cx.listener(move |this, _, _, cx| {
+                    if this.tab_menu != Some(id) { return; }
                     close(this, cx);
                     this.close_tab(id, cx)
                 }))

@@ -171,6 +171,10 @@ fn optional_layout<'de, D: serde::Deserializer<'de>>(
 /// commands may execute on another machine. Neither follows from `source`.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 pub struct LiveContext {
+    /// An opaque generation for the currently attached, idle computer views.
+    /// Not a window ID or a permission to start, stop or archive a session.
+    #[serde(default, deserialize_with = "optional_close_token")]
+    close_token: Option<String>,
     /// The live receiver can start idle sessions beside this conversation.
     #[serde(default)]
     pub session_actions: bool,
@@ -194,6 +198,13 @@ pub struct LiveContext {
     pub git: Option<GitSummary>,
     #[serde(default, deserialize_with = "crate::account_usage::live_rows")]
     pub account_usage: Vec<crate::account_usage::AccountUsageRow>,
+}
+
+fn optional_close_token<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let token = serde_json::Value::deserialize(d)?;
+    Ok(token.as_str().filter(|s| {
+        s.len() == 32 && s.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+    }).map(str::to_owned))
 }
 
 /// Display facts, never a directory to inspect on the phone or Cloud VM.
@@ -654,6 +665,21 @@ fn read_transcript(
 }
 
 impl SyncedSession {
+    /// Capture the generation at the gesture, never look it up after closing.
+    pub fn view_close(&self, requested_at_ms: u64) -> Option<ViewClose> {
+        if !self.can_message() || self.busy || self.pending_delivery == Some(true)
+            || self.host.as_deref()?.trim().is_empty() || requested_at_ms == 0
+        {
+            return None;
+        }
+        transcript_path(&self.session_id).ok()?;
+        Some(ViewClose {
+            session_id: self.session_id.clone(),
+            close_token: self.context.as_ref()?.close_token.clone()?,
+            requested_at_ms,
+        })
+    }
+
     pub fn supports_session_actions(&self) -> bool {
         self.can_message() && self.context.as_ref().is_some_and(|c| c.session_actions)
     }
@@ -692,6 +718,38 @@ impl SyncedSession {
                     .unwrap_or_default()
             })
             .unwrap_or_else(|| self.session_id.clone())
+    }
+}
+
+/// A single, best-effort control request, not a message or a session shortcut.
+pub struct ViewClose {
+    session_id: String,
+    close_token: String,
+    requested_at_ms: u64,
+}
+
+impl ViewClose {
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    /// A receipt only confirms acceptance. Never retry an ambiguous write or
+    /// navigate to the result: a view with unsent input may decline the close.
+    pub fn submit(self, account: &Account) -> Result<(), String> {
+        let body = serde_json::json!({
+            "kind":"local_close", "session_id":self.session_id,
+            "close_token":self.close_token, "requested_at_ms":self.requested_at_ms,
+        });
+        let value = request(account, "view_close", "/mobile/commands", Some(body))?;
+        let receipt = &value["command"];
+        validate_command_id(receipt["command_id"].as_str().unwrap_or_default())?;
+        if receipt["kind"] != "local_close" || receipt["target"] != "local"
+            || receipt["session_id"] != self.session_id
+            || !matches!(receipt["status"].as_str(), Some("queued" | "running" | "done"))
+        {
+            return Err("Computer did not accept this view close".into());
+        }
+        Ok(())
     }
 }
 
@@ -1678,6 +1736,45 @@ mod tests {
             },
             task,
         )
+    }
+
+    #[test]
+    fn view_close_is_local_fresh_and_never_posts_a_prompt_or_path() {
+        use serde_json::json;
+        let token = "ab".repeat(16);
+        let row = json!({"session_id":"s", "source":"local", "live":true, "host":"laptop",
+            "cwd":"/private", "context":{"close_token":token, "session_actions":true}});
+        let decode = |value| serde_json::from_value::<SyncedSession>(value).unwrap();
+        let source = decode(row.clone());
+        let receipt = json!({"command_id":"12345678-1234-1234-1234-123456789abc", "kind":"local_close",
+            "session_id":"s", "target":"local", "status":"queued"});
+        let (account, request) = mock_response(202, json!({"command":receipt}));
+        source.view_close(123).unwrap().submit(&account).unwrap();
+        let sent = request.join().unwrap();
+        assert!(sent.starts_with("POST /v1/mobile/commands HTTP/1.1"));
+        assert!(sent.to_ascii_lowercase().contains("authorization: bearer test-account-key"));
+        let body: serde_json::Value = serde_json::from_str(sent.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(body, json!({"kind":"local_close", "session_id":"s", "close_token":token, "requested_at_ms":123}));
+        for (key, invalid) in [("kind", "message"), ("target", "cloud"), ("session_id", "other"), ("status", "failed")] {
+            let mut wrong = receipt.clone();
+            wrong[key] = json!(invalid);
+            let (account, request) = mock_response(202, json!({"command":wrong}));
+            assert!(source.view_close(123).unwrap().submit(&account).is_err());
+            request.join().unwrap();
+        }
+        for (key, invalid) in [("source", json!("cloud")), ("live", json!(false)), ("busy", json!(true)),
+            ("pending_delivery", json!(true)), ("session_id", json!("..")), ("host", json!(" "))] {
+            let mut invalid_row = row.clone();
+            invalid_row[key] = invalid;
+            assert!(decode(invalid_row).view_close(123).is_none());
+        }
+        for invalid in [json!(null), json!(false), json!({}), json!("invalid"), json!("F".repeat(32))] {
+            let mut old = row.clone();
+            old["context"]["close_token"] = invalid;
+            let old = decode(old);
+            assert!(old.supports_session_actions());
+            assert!(old.view_close(123).is_none());
+        }
     }
 
     #[test]

@@ -201,6 +201,10 @@ impl VoiceState {
     }
 }
 impl MobileApp {
+    pub(super) fn voice_pending_on(&self, tab: u64) -> bool {
+        self.voice.segments.iter().any(|segment| segment.tab == tab)
+    }
+
     /// A released pull displays its own photos. Neither a subsequent pull nor
     /// the editable tray may claim those same photos while it transcribes.
     pub(super) fn unreserved_attachments(&self) -> Vec<SessionImage> {

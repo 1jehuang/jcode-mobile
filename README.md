@@ -118,7 +118,11 @@ When you return to the app, it keeps your last available phone tab unless you fo
 
 New Cloud chats use the server's home folder unless you pick a destination. A folder or **Last on phone** choice saved in an earlier version still applies. To clear both saved choices, tap **Settings → Account & privacy → Use defaults**. [How saved choices work](docs/DEFAULT_DIRECTORY.md).
 
-When your computer confirms a session has closed, the phone removes its tab without deleting the conversation. Sleep, an expired heartbeat and connection loss do not count as closes. **Close tab** on the phone dismisses the tab here, not on the computer. Reopen it from the sessions drawer or focus it again on the computer to bring it back.
+By default, **Close tab** only dismisses the tab on your phone. Turn on **Settings → Devices → Sync tabs** to also close matching idle Jcode terminals and Desktop tabs on the linked computer. A saved **Last on phone** preference keeps closes local even with sync on. Run `jcode mobile status` on the computer to check that both sync and messages from the phone are on.
+
+Each supported view checks for unsent input and active work before closing. A tab with a draft can stay open while other views of the same session close. Closing a tab never stops a turn or deletes the conversation. Reopen it from the sessions drawer.
+
+When your computer confirms a window has closed, the phone can remove its tab too. Sleep, an expired heartbeat and connection loss do not count as closes.
 
 Startup checks the signed-in account's fresh session lists, not cached sidebar entries. A remembered computer conversation can still open as synced history. Select **Cloud** to load cloud chats on demand. When no saved choice or live layout is available, startup resumes the newest eligible cloud chat or opens a fresh chat. Local computers must have mobile sync enabled and report live presence to supply window positions. To include live sessions older than the sync service's normal 500-row history window, the `subscription-api` Worker must support `include_live=1` (backend commit `daa63e1`). Older Workers still return the normal list.
 

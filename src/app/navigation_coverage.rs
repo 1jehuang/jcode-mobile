@@ -113,7 +113,7 @@ pub(super) fn drawer(view: &Entity<MobileApp>, cx: &mut VisualTestContext) {
     });
 }
 
-fn swipe_drawer_tab(cx: &mut VisualTestContext, selector: &'static str) {
+pub(super) fn swipe_drawer_tab(cx: &mut VisualTestContext, selector: &'static str) {
     use gpui::TouchPhase::*;
     draw(cx);
     let row = cx.debug_bounds(selector).unwrap();

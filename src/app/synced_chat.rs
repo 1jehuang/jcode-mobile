@@ -433,6 +433,14 @@ impl MobileApp {
         self.synced.chats.get(&tab).is_some_and(|chat| chat.outbox.outstanding() > 0)
     }
 
+    /// Held follow-ups and unresolved hosted tools also protect this view.
+    /// They aren't necessarily waiting for a delivery receipt.
+    pub(super) fn protected_computer_close(&self, tab: u64) -> bool {
+        self.synced.chats.get(&tab).is_none_or(|chat| {
+            chat.native.protected() || !chat.native.voice_queue.is_empty() || !chat.native.voice_review.is_empty()
+        }) || self.pending_computer_delivery(tab)
+    }
+
     pub(in crate::app) fn pending_computer_delivery(&self, tab: u64) -> bool {
         self.synced.chats.get(&tab).is_some_and(|chat| {
             chat.uncertain || chat.outbox.retained() || chat.native.pending()
