@@ -115,7 +115,7 @@ impl MobileApp {
 mod tests {
     use super::*;
     use crate::app::ios_feel::overlay_coverage::session_shortcut_tests::api;
-    use crate::app::navigation_coverage::{drawer, mount, swipe_drawer_tab};
+    use crate::app::navigation_coverage::{drawer, mount, swipe_drawer_tab, tap};
     use gpui::TestAppContext;
     use jcode_mobile_core::{SessionImage, mobile_sync::SyncedSession};
     use serde_json::json;
@@ -128,19 +128,23 @@ mod tests {
         .unwrap()
     }
 
+    fn open_linked_chat(app: &mut MobileApp, base: String, cx: &mut Context<MobileApp>) {
+        let account = app.account.as_mut().unwrap();
+        account.api_key = "action-test".into();
+        account.api_base = base;
+        app.synced.replace_sessions(vec![live()]);
+        app.composer
+            .update(cx, |input, cx| input.set_text("Keep this draft", cx));
+        app.open_local_chat(live(), None, cx);
+    }
+
     #[gpui::test]
     fn drawer_lift_closes_only_the_linked_computer_tab(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         let (view, cx) = mount(cx);
         let (base, server) = api("local_close", "parent", &[]);
         view.update(cx, |app, cx| {
-            let account = app.account.as_mut().unwrap();
-            account.api_key = "action-test".into();
-            account.api_base = base;
-            app.synced.replace_sessions(vec![live()]);
-            app.composer
-                .update(cx, |input, cx| input.set_text("Keep this draft", cx));
-            app.open_local_chat(live(), None, cx);
+            open_linked_chat(app, base, cx);
             app.focus_tab(0, cx);
             app.prefs.follow_ring = true;
         });
@@ -157,6 +161,34 @@ mod tests {
             assert!(app.synced.layout.history.dismissed("parent"));
             assert_eq!(app.synced.sessions[0].session_id, "parent");
             assert!(app.synced.commands.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn tab_menu_closes_active_computer_tab_and_restores_neighbor(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (view, cx) = mount(cx);
+        let (base, server) = api("local_close", "parent", &[]);
+        view.update(cx, |app, cx| {
+            app.session.session_id = Some("neighbor".into());
+            open_linked_chat(app, base, cx);
+            app.tab_menu = Some(app.active_tab);
+            app.prefs.follow_ring = true;
+            app.offline = false;
+            cx.notify();
+        });
+        tap(cx, "tm-close");
+        cx.dispatcher.run_until_parked();
+        server.join().unwrap();
+        view.update(cx, |app, cx| {
+            app.offline = true;
+            assert!(app.tab_menu.is_none());
+            assert_eq!(app.tab_order, [0]);
+            assert_eq!(app.active_tab, 0);
+            assert_eq!(app.session.session_id.as_deref(), Some("neighbor"));
+            assert_eq!(app.composer.read(cx).text(), "Keep this draft");
+            assert!(app.synced.layout.history.dismissed("parent"));
+            assert!(!app.synced.layout.history.dismissed("neighbor"));
         });
     }
 
