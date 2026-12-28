@@ -74,6 +74,7 @@ fn metadata_only_stream_and_recovery_replace_exact_session_cost_without_rebillin
             provider: Some("anthropic"),
             auth_method: Some("api_key"),
             selected_auth_method: None,
+            selected_account_masked_email: None,
             model: Some("claude-live".into()),
             session_api_cost: Some(SessionApiCost {
                 nanos: 2_500_000,

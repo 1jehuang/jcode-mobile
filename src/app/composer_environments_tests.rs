@@ -214,6 +214,7 @@ fn activity_usage_and_cost_share_the_route_even_at_maximum_text(cx: &mut TestApp
             route: ServingRoute {
                 provider: Some("anthropic"), model: Some("claude-opus-5-5".into()),
                 auth_method: Some("api_key"), selected_auth_method: None, reasoning_effort: Some("medium".into()),
+                selected_account_masked_email: None,
                 session_api_cost: Some(SessionApiCost { nanos: 1_578_000_000, partial: true }),
             },
         });

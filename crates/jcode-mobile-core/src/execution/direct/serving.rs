@@ -22,6 +22,8 @@ pub(super) struct Metadata {
     served_model: Option<Option<String>>,
     #[serde(default, deserialize_with = "served_method")]
     auth_method: Option<Option<&'static str>>,
+    #[serde(default, deserialize_with = "selected_mask")]
+    selected_account_masked_email: Option<String>,
     #[serde(default, deserialize_with = "serving::optional_cost")]
     session_api_cost: Option<SessionApiCost>,
 }
@@ -40,22 +42,31 @@ impl Metadata {
         // Only GetRuntimeInfo resolves the selected login. A passive poll
         // need not repeat it, but must still attest the exact same route.
         // A cumulative cost alone may predate a switch and proves neither.
-        let selected_auth_method = match passive {
-            _ if self.auth_method.is_some() || self.served_model.is_some() => None,
-            _ if provider.is_none() || model.is_none() => None,
-            Some(old) if method.is_none() && old.provider == provider && old.model == model => old.selected_auth_method,
-            Some(_) => None,
-            None => method.and_then(serving::method),
+        let (selected_auth_method, selected_account_masked_email) = match passive {
+            _ if self.auth_method.is_some() || self.served_model.is_some() => (None, None),
+            _ if provider.is_none() || model.is_none() => (None, None),
+            Some(old) if method.is_none() && old.provider == provider && old.model == model => {
+                (old.selected_auth_method, old.selected_account_masked_email.clone())
+            }
+            Some(_) => (None, None),
+            None if method == Some("oauth") => (Some("oauth"), self.selected_account_masked_email),
+            None => (method.and_then(serving::method), None),
         };
         ServingRoute {
             provider,
             model: self.served_model.flatten().or(model),
             auth_method: self.auth_method.flatten(),
             selected_auth_method,
+            selected_account_masked_email,
             reasoning_effort,
             session_api_cost: self.session_api_cost,
         }
     }
+}
+
+fn selected_mask<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let value = Value::deserialize(d)?;
+    Ok(value.as_str().and_then(crate::account_usage::masked_email).map(str::to_owned))
 }
 
 fn served_model<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
@@ -97,6 +108,7 @@ pub(super) struct Receipt {
 impl State {
     pub(super) fn forget_selection(&mut self) {
         if self.route.selected_auth_method.take().is_some() {
+            self.route.selected_account_masked_email = None;
             self.route_changed = true;
         }
     }
@@ -116,6 +128,7 @@ impl State {
         let mut route = self.route.clone();
         if identity {
             route.selected_auth_method = None;
+            route.selected_account_masked_email = None;
         }
         match receipt.served_account {
             Account::Known(provider, method) => {

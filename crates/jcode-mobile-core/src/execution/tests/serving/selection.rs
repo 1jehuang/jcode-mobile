@@ -12,14 +12,15 @@ fn fresh_cloud_selection_survives_idle_then_switches_and_yields_to_actual_servin
         s.expect("/v1/cloud/execution").ok(json!({"enabled":true}));
         s.login();
         s.rpc("create_session").event(attached());
-        s.rpc("get_runtime_info").event(selected("oauth"));
+        s.rpc("get_runtime_info").ok(json!({"provider":"anthropic", "event":selected("oauth"),
+            "selected_account_masked_email":"p***l@example.test"}));
         initial_reads(&s);
 
         let poll = s.rpc("runtime_command");
         assert_eq!(poll.body["command"], "info");
         let mut idle = runtime();
         idle["reasoning_effort"] = json!("high");
-        poll.event(idle);
+        poll.ok(json!({"event":idle, "provider":"anthropic", "selected_account_masked_email":"w***k@example.test"}));
 
         let switch = s.rpc("set_model");
         assert_eq!(switch.body["model"], "openai:gpt");
@@ -29,6 +30,7 @@ fn fresh_cloud_selection_survives_idle_then_switches_and_yields_to_actual_servin
         // A subtotal from the session does not confirm the new selection.
         s.rpc("get_runtime_info")
             .ok(json!({"event":changed, "provider":"openai",
+            "selected_account_masked_email":"p***l@example.test",
             "session_api_cost":{"nanos":"42"}}));
         s.auth("openai").ok(grant("openai"));
         let mut turn = s.expect("/v1/mobile/turn");
@@ -48,12 +50,15 @@ fn fresh_cloud_selection_survives_idle_then_switches_and_yields_to_actual_servin
     assert_eq!(first.provider, Some("anthropic"));
     assert_eq!(first.model.as_deref(), Some("claude"));
     assert_eq!(first.selected_auth_method, Some("oauth"));
+    assert_eq!(first.selected_account_masked_email.as_deref(), Some("p***l@example.test"));
+    assert!(state.account_masked_email.is_none() && state.account_label.is_none());
     assert!(first.auth_method.is_none() && first.session_api_cost.is_none() && state.auth_method.is_none());
 
     until(&mut state, &rx, |s| {
         route(s).reasoning_effort.as_deref() == Some("high")
     });
     assert_eq!(route(&state).selected_auth_method, Some("oauth"));
+    assert_eq!(route(&state).selected_account_masked_email, first.selected_account_masked_email);
     drop(watch);
     connection.send(|id| Request::SetModel {
         id,
@@ -63,6 +68,7 @@ fn fresh_cloud_selection_survives_idle_then_switches_and_yields_to_actual_servin
     let switched = route(&state);
     assert_eq!(switched.provider, Some("openai"));
     assert_eq!(switched.selected_auth_method, Some("api_key"));
+    assert!(switched.selected_account_masked_email.is_none());
     assert_eq!(switched.session_api_cost.unwrap().nanos, 42);
     assert!(switched.auth_method.is_none() && state.auth_method.is_none());
 
@@ -73,6 +79,7 @@ fn fresh_cloud_selection_survives_idle_then_switches_and_yields_to_actual_servin
     until(&mut state, &rx, |s| route(s).model.as_deref() == Some("gpt-fallback"));
     let served = route(&state);
     assert_eq!((served.auth_method, served.selected_auth_method), (Some("oauth"), None));
+    assert!(served.selected_account_masked_email.is_none());
     connection.stop();
     server.join().unwrap();
 }
@@ -99,6 +106,37 @@ fn take(lease: &Lease) -> ServingRoute {
     };
     assert!(!format!("{route:?}").contains(PRIVATE));
     route
+}
+
+#[test]
+fn account_preview_accepts_only_masks_and_yields_to_an_actual_receipt() {
+    let (port, server) = fixture(move |s| {
+        s.login();
+        s.attach(None);
+        for hint in [json!(PRIVATE), json!("raw@example.test"), json!({}), json!("p***l@example.test")] {
+            s.rpc("get_runtime_info").ok(json!({"event":selected("oauth"), "provider":"anthropic",
+                "selected_account_masked_email":hint}));
+        }
+        s.rpc("get_runtime_info").ok(json!({"event":selected("oauth"), "provider":"anthropic",
+            "auth_method":"oauth", "served_model":"claude", "selected_account_masked_email":"p***l@example.test"}));
+    });
+    let (client, lease) = local(port).connect(&account(), &|_| {}, &|| false).unwrap();
+    client.attach_session(SID).unwrap();
+    full(&client);
+    let route = take(&lease);
+    assert_eq!(route.selected_auth_method, Some("oauth"));
+    assert!(route.selected_account_masked_email.is_none());
+    for _ in 0..2 {
+        full(&client);
+        assert!(lease.take_route(SID).is_none(), "invalid metadata cannot change the selection");
+    }
+    full(&client);
+    assert_eq!(take(&lease).selected_account_masked_email.as_deref(), Some("p***l@example.test"));
+    full(&client);
+    let served = take(&lease);
+    assert_eq!(served.auth_method, Some("oauth"));
+    assert!(served.selected_account_masked_email.is_none());
+    server.join().unwrap();
 }
 
 #[test]

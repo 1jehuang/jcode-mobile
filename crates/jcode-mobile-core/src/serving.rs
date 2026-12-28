@@ -39,6 +39,8 @@ pub struct ServingRoute {
     pub auth_method: Option<&'static str>,
     /// Direct Cloud selection for display before serving. Never evidence of API usage or price.
     pub selected_auth_method: Option<&'static str>,
+    /// Redacted first-attempt hint, not a pin or a serving receipt.
+    pub selected_account_masked_email: Option<String>,
     pub reasoning_effort: Option<String>,
     pub session_api_cost: Option<SessionApiCost>,
 }

@@ -893,6 +893,7 @@ mod tests {
                     route: ServingRoute {
                         provider: Some("openai"), model: Some("gpt-5.1".into()),
                         auth_method: served, selected_auth_method: selected, reasoning_effort: None,
+                        selected_account_masked_email: None,
                         session_api_cost: Some(SessionApiCost { nanos: 100, partial: false }),
                     },
                 });
@@ -963,6 +964,7 @@ mod tests {
             route: ServingRoute {
                 provider: Some("anthropic"), model: Some("claude-opus-5-5".into()), auth_method: method,
                 selected_auth_method: None,
+                selected_account_masked_email: None,
                 reasoning_effort: Some("medium".into()),
                 session_api_cost: nanos.map(|nanos| SessionApiCost { nanos, partial: false }),
             },
