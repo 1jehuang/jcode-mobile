@@ -1,7 +1,7 @@
 //! Provider limits belong to a particular runtime or computer, not the
 //! Jcode login. Never wake a second workspace just to populate this card.
-use super::*;
 use super::synced_sessions::LIVE_FOR_MS;
+use super::*;
 use jcode_mobile_core::account_usage::{
     AccountStatus, AccountUsageRow, UsageWindow, masked_email, reported_name,
 };
@@ -10,9 +10,18 @@ use jcode_mobile_core::mobile_sync::SyncedSession;
 const RUNTIME_FRESH: Duration = Duration::from_secs(300);
 
 struct Group {
+    workspace: Option<Workspace>, // None for a computer's live report.
     source: String,
     accounts: Vec<AccountUsageRow>,
     active: Option<usize>,
+    /// A first-attempt preview is shown first but is never a serving receipt.
+    next: bool,
+}
+
+impl Group {
+    fn primary(&self) -> Option<usize> {
+        self.active.or_else(|| self.next.then_some(0))
+    }
 }
 
 fn identity(provider: &'static str, name: &str) -> AccountUsageRow {
@@ -77,7 +86,12 @@ fn matching_routes<'a>(
         (session.auth_method.as_deref() != Some("api_key")
             && row.provider == provider
             && match label {
-                Some(label) => row.label == label,
+                Some(label) => {
+                    row.label == label
+                        && !email
+                            .zip(masked_email(&row.name))
+                            .is_some_and(|(a, b)| a != b)
+                }
                 None => email == Some(row.name.as_str()),
             })
         .then_some(index)
@@ -121,36 +135,101 @@ pub(super) struct Limits<'a> {
     pub expires_at_ms: u64,
 }
 
-// Keep the current login visible even before its first quota report. If no
-// route is known, prefer a real reading and retain the correct source label.
-fn compact_home(groups: &mut Vec<Group>) -> Option<usize> {
-    let total = groups.iter().map(|g| g.accounts.len()).sum::<usize>();
-    let windows = groups
-        .iter()
-        .flat_map(|g| &g.accounts)
-        .map(|a| a.windows.len())
-        .sum::<usize>();
-    if total <= 3 && windows <= 6 {
+/// Direct Cloud reports its first attempt separately from a serving receipt.
+/// Only a blank tab uses this hint. Never write it back as the current credential.
+fn next_account(session: &SessionState) -> Option<AccountUsageRow> {
+    if session.phase != ConnectionPhase::Connected
+        || session.cloud_workspace() != Workspace::Execution
+        || session.session_id.as_deref().is_none_or(str::is_empty)
+        || !session.transcript.is_empty()
+        || session.is_processing
+    {
         return None;
     }
-    let (source, index) = groups
+    let route = session.serving_route.as_ref()?;
+    if route.auth_method.is_some() {
+        return None;
+    }
+    // A legacy or ambiguous selection still identifies a provider and
+    // method. Display those without attaching an arbitrary login's quota.
+    let name = reported_name(
+        route.selected_auth_method?,
+        route.selected_account_masked_email.as_deref(),
+    )?;
+    Some(identity(route.provider?, name))
+}
+
+/// Select the reported row, not an inventory's first login. A connected
+/// computer can report limits for the Cloud login. Keep its source visible
+/// and never borrow a VM's unrelated inventory or resolve a mask collision.
+fn preview_row(groups: &[Group], next: &AccountUsageRow) -> Option<(usize, usize)> {
+    masked_email(&next.name)?;
+    let mut matches = groups
         .iter()
         .enumerate()
-        .flat_map(|(g, group)| (0..group.accounts.len()).map(move |i| (g, i)))
-        .min_by_key(|&(g, i)| {
-            let row = &groups[g].accounts[i];
-            (
-                groups[g].active != Some(i),
-                row.windows.is_empty(),
-                row.error.is_some(),
-            )
-        })?;
+        .filter(|(_, group)| matches!(group.workspace, None | Some(Workspace::Execution)))
+        .flat_map(|(g, group)| {
+            group
+                .accounts
+                .iter()
+                .enumerate()
+                .filter_map(move |(i, row)| {
+                    (row.provider == next.provider && row.name == next.name).then_some((g, i))
+                })
+        });
+    let only = matches.next()?;
+    matches.next().is_none().then_some(only)
+}
+
+fn put_next_first(groups: &mut Vec<Group>, next: AccountUsageRow) {
+    if let Some((source, index)) = preview_row(groups, &next) {
+        // Only reorder this projection. The stored reports and every other
+        // account keep their order, including when the tab changes models.
+        groups[..=source].rotate_right(1);
+        groups[0].accounts[..=index].rotate_right(1);
+        groups[0].next = true;
+    } else {
+        // Identity is known even without a fresh reading. Don't substitute
+        // a different account's limits, or mark a computer as the executor.
+        groups.insert(
+            0,
+            Group {
+                workspace: Some(Workspace::Execution),
+                source: "Cloud chat".into(),
+                accounts: vec![next],
+                active: None,
+                next: true,
+            },
+        );
+    }
+}
+
+fn compact_home(groups: &mut Vec<Group>) -> Option<usize> {
+    let total = groups.iter().map(|g| g.accounts.len()).sum::<usize>();
+    let Some((source, index)) = groups
+        .iter()
+        .enumerate()
+        .find_map(|(g, group)| group.primary().map(|i| (g, i)))
+    else {
+        // Still connecting or an older runtime. Keep a small inventory, but
+        // don't imply the first row of a larger one will serve the next turn.
+        let windows = groups
+            .iter()
+            .flat_map(|g| &g.accounts)
+            .map(|a| a.windows.len())
+            .sum::<usize>();
+        if total <= 3 && windows <= 6 {
+            return None;
+        }
+        groups.clear();
+        return Some(total);
+    };
     let mut group = groups.swap_remove(source);
     group.accounts = vec![group.accounts.swap_remove(index)];
     group.active = (group.active == Some(index)).then_some(0);
     groups.clear();
     groups.push(group);
-    Some(total)
+    (total > 1).then_some(total)
 }
 
 impl MobileApp {
@@ -303,15 +382,7 @@ impl MobileApp {
             let report = self.workspace_report(Some(session), session.cloud_workspace())?;
             let mut matches = matching_routes(session, &report.account_usage);
             let row = &report.account_usage[matches.next()?];
-            let email = session
-                .account_masked_email
-                .as_deref()
-                .and_then(masked_email);
-            if matches.next().is_some()
-                || email
-                    .zip(masked_email(&row.name))
-                    .is_some_and(|(a, b)| a != b)
-            {
+            if matches.next().is_some() {
                 return None;
             }
             let age = report.account_usage_received?.elapsed();
@@ -360,9 +431,11 @@ impl MobileApp {
                 .and_then(|s| current_route(s, &mut accounts));
             if !accounts.is_empty() {
                 groups.push(Group {
+                    workspace: Some(workspace),
                     source: source.into(),
                     accounts,
                     active,
+                    next: false,
                 });
             }
         }
@@ -438,15 +511,22 @@ impl MobileApp {
                     |host| format!("Computer · {host}"),
                 );
             groups.push(Group {
+                workspace: None,
                 source,
                 accounts,
                 active,
+                next: false,
             });
         }
         for group in &mut groups {
             for account in &mut group.accounts {
                 account.discard_expired(now);
             }
+        }
+        if !groups.iter().any(|g| g.active.is_some())
+            && let Some(next) = current.and_then(next_account)
+        {
+            put_next_first(&mut groups, next);
         }
         groups
     }
@@ -515,10 +595,10 @@ impl MobileApp {
         let groups = self.provider_groups(&self.session, now);
         let expanded = self.synced.accounts_expanded;
         let total: usize = groups.iter().map(|g| g.accounts.len()).sum();
-        let active = groups
+        let primary = groups
             .iter()
-            .find_map(|g| g.active.and_then(|i| g.accounts.get(i)));
-        let shortest = active
+            .find_map(|g| g.primary().and_then(|i| g.accounts.get(i)));
+        let shortest = primary
             .or_else(|| (total == 1).then(|| &groups[0].accounts[0]))
             .and_then(|a| a.windows.iter().min_by_key(|w| w.left_pct));
         div()
@@ -612,13 +692,17 @@ fn contents(groups: &[Group], now: u64, t: &Theme, scope: &'static str) -> gpui:
                 .pt(px(6.)),
         );
         for (i, account) in group.accounts.iter().enumerate() {
-            let active = group.active == Some(i);
+            let marker = if group.active == Some(i) {
+                Some("current")
+            } else {
+                (group.next && i == 0).then_some("next")
+            };
             col = col.child(
-                account_row(account, active, now, t)
+                marked_account_row(account, marker, now, t)
                     .id((scope, index))
                     .debug_selector(move || format!("{scope}-{index}"))
                     .role(gpui::Role::Label)
-                    .aria_label(spoken_account(&group.source, account, active, now)),
+                    .aria_label(spoken_account(&group.source, account, marker, now)),
             );
             index += 1;
         }
@@ -668,11 +752,11 @@ fn reset_note(row: &AccountUsageRow, now: u64) -> Option<String> {
     Some(format!("{count} reset{suffix} available{expiry}"))
 }
 
-fn spoken_account(source: &str, row: &AccountUsageRow, active: bool, now: u64) -> String {
+fn spoken_account(source: &str, row: &AccountUsageRow, marker: Option<&str>, now: u64) -> String {
     use std::fmt::Write;
     let mut text = format!("{source}. {} {}", display_provider(row), row.name);
-    if active {
-        text.push_str(", current");
+    if let Some(marker) = marker {
+        let _ = write!(text, ", {marker}");
     }
     for window in &row.windows {
         let _ = write!(text, ". {}: {}% left", window.label, window.left_pct);
@@ -690,6 +774,15 @@ fn spoken_account(source: &str, row: &AccountUsageRow, active: bool, now: u64) -
 }
 
 pub(super) fn account_row(row: &AccountUsageRow, active: bool, now: u64, t: &Theme) -> gpui::Div {
+    marked_account_row(row, active.then_some("current"), now, t)
+}
+
+fn marked_account_row(
+    row: &AccountUsageRow,
+    marker: Option<&'static str>,
+    now: u64,
+    t: &Theme,
+) -> gpui::Div {
     let dot = match row.status() {
         AccountStatus::Available => t.ok,
         AccountStatus::Unknown if row.error.is_some() => t.warning,
@@ -718,7 +811,9 @@ pub(super) fn account_row(row: &AccountUsageRow, active: bool, now: u64, t: &The
                         .flex_1()
                         .truncate(),
                 )
-                .when(active, |d| d.child(label("current", t.ok, 10.).flex_none())),
+                .when_some(marker, |d, text| {
+                    d.child(label(text, t.ok, 10.).flex_none())
+                }),
         );
     for window in &row.windows {
         let tint = color(window.left_pct, t);
@@ -850,7 +945,8 @@ mod tests {
             app.session.provider_name = Some("OpenAI".into());
             app.session.auth_method = Some("oauth".into());
             app.session.account_masked_email = Some("c***t@example.test".into());
-            app.synced.replace_sessions(vec![laptop("other", "laptop", true)]);
+            app.synced
+                .replace_sessions(vec![laptop("other", "laptop", true)]);
             let mut groups = app.provider_groups(&app.session, sidebar::now_ms());
             assert_eq!(compact_home(&mut groups), Some(4));
             assert_eq!(groups[0].source, "Cloud VM");
