@@ -9,6 +9,7 @@ use std::io::{self, BufRead, BufReader, Cursor, Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
+mod runtime;
 mod serving;
 mod stream;
 
@@ -32,6 +33,11 @@ pub(crate) struct Lease {
 }
 
 impl Lease {
+    #[cfg(test)]
+    pub(super) fn has_handoff(&self) -> bool {
+        self.link.upgrade().is_some_and(|link| link.state.lock().unwrap().as_ref().is_some_and(|s| s.handoff.is_some()))
+    }
+
     pub(crate) fn turn_health(&self) -> LinkHealth {
         self.turn_health_at(Instant::now())
     }
@@ -108,6 +114,8 @@ struct State {
     // Present only while opening a new fork, never on a child's reconnect.
     fork_source: Option<String>,
     active: Option<Arc<Turn>>,
+    // The live link, not a detached SSE reader, owns the frozen request.
+    handoff: Option<stream::HandoffRequest>,
     history_joins: u64,
     remote_start: RemoteStart,
     environments: Option<Vec<crate::ExecutionEnvironment>>,
@@ -184,7 +192,7 @@ impl Direct {
         let (tx, frames) = mpsc::channel();
         let state = State {
             frames: tx, token, provider: grant.provider, grant, inline_html: false, attached: None,
-            fork_source: gateway.fork_source.take(), active: None, generation: 0,
+            fork_source: gateway.fork_source.take(), active: None, handoff: None, generation: 0,
             history_joins: 0, remote_start: RemoteStart::Off,
             environments: None, environments_changed: false,
             route: Default::default(), route_changed: false, route_revision: 0,
@@ -396,7 +404,7 @@ impl Link {
         Ok(())
     }
 
-    fn control(&self, turn: &Turn, request: ApiRequest) -> Result<ApiEvent> {
+    fn control(&self, turn: &Arc<Turn>, request: ApiRequest) -> Result<ApiEvent> {
         let post = |action| -> Result<_> {
             Ok(self.gateway.agent.post(self.gateway.url(&turn.path(action))).header(GRANT, self.grant(false)?))
         };
@@ -410,7 +418,13 @@ impl Link {
                 if !reply.cancelled {
                     return Err(fatal(NO_TURN));
                 }
-                turn.cancelled.store(true, Ordering::Release);
+                self.state(|s| {
+                    turn.cancelled.store(true, Ordering::Release);
+                    if s.active.as_ref().is_some_and(|active| Arc::ptr_eq(active, turn)) {
+                        s.handoff = None;
+                    }
+                    Ok(())
+                })?;
             }
             ApiRequest::SoftInterrupt { content, images, client_id, .. } => {
                 #[derive(Deserialize)]
@@ -555,6 +569,7 @@ impl Link {
                     s.route = reply.serving.route(reply.provider, None, None, None, None);
                     s.route_changed = s.route != crate::ServingRoute::default();
                     s.provider = reply.provider.unwrap_or(s.grant.provider);
+                    s.handoff = None;
                     s.active = active.clone();
                     let transient = s.fork_source.as_ref() == Some(&session.session_id);
                     s.remote_start = if !transient && active.is_some() && matches!(request, A::AttachSession { .. }) {

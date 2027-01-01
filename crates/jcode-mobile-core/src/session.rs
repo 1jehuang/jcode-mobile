@@ -1780,6 +1780,7 @@ impl SessionState {
                 // Even a busy reattach to the same session needs a fresh live report.
                 self.local_turn.sandbox = None;
                 self.local_turn.uploading = None;
+                if self.direct_unconfirmed.is_some() { self.status_detail = None; }
                 // An optional one-shot request on this attachment. It neither
                 // wakes a parked workspace nor delays history or message sends.
                 self.account_usage_wanted = true;
@@ -2040,10 +2041,16 @@ impl SessionState {
                 }
             }
             RuntimeCommandResult { command: jcode_sdk::RuntimeCommand::Info, data, session_id, .. }
-                if self.session_id.as_ref() == Some(&session_id) && self.live_direct_turn()
-                    && self.execution_environments.is_none() =>
+                if self.session_id.as_ref() == Some(&session_id) && self.live_direct_turn() =>
             {
-                if let Some(active) = data.get(crate::execution::SANDBOX_ACTIVE).and_then(|v| v.as_bool()) {
+                // The direct adapter has already projected this to a local,
+                // display-only label. It never becomes a row or activity proof.
+                if let Some(detail) = data.get(crate::execution::RUNTIME_DETAIL) {
+                    self.status_detail = detail.as_str().map(str::to_owned);
+                }
+                if self.execution_environments.is_none()
+                    && let Some(active) = data.get(crate::execution::SANDBOX_ACTIVE).and_then(|v| v.as_bool())
+                {
                     self.local_turn.sandbox = active.then_some((session_id, self.connection_epoch));
                 }
             }

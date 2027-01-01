@@ -16,6 +16,7 @@ mod tests;
 const ORIGIN: &str = "https://runtime.jcode.sh";
 const REQUIRED: &[&str] = &["mobile.cloud.v1", "turns.stream.v1", "turns.cancel.v1", "turn_context.v1"];
 const GITHUB: &str = "sandbox.github.v1";
+const HANDOFF: &str = "handoff.mobile.v1";
 const CONTACT: &str = "Could not reach the Jcode serverless runtime.";
 const INVALID: &str = "Unexpected Jcode serverless response.";
 const LOGIN: &str = "Sync your provider logins from Jcode on your computer and reconnect.";
@@ -29,6 +30,7 @@ pub const LOGIN_REFRESH_FAILED: &str =
 
 // Local display bridge through the pinned SDK, never an HTTP command or a worker name.
 pub(crate) const SANDBOX_ACTIVE: &str = "mobile_sandbox_active";
+pub(crate) const RUNTIME_DETAIL: &str = "mobile_runtime_detail";
 
 pub fn is_execution_session(id: &str) -> bool {
     id.starts_with("session_exec-")
@@ -123,6 +125,7 @@ struct Grant {
 // provider grant on the same connection does not change runtime capabilities.
 struct TurnCapabilities {
     github: bool,
+    handoff: bool,
 }
 
 struct Authorization {
@@ -299,7 +302,7 @@ impl Gateway {
         if !health.ok || !required.iter().all(|name| has(name)) {
             return Err(fatal(unsupported));
         }
-        Ok(TurnCapabilities { github: has(GITHUB) })
+        Ok(TurnCapabilities { github: has(GITHUB), handoff: has(HANDOFF) })
     }
 
     fn health(&self) -> Result<TurnCapabilities> {

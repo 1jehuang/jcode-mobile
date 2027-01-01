@@ -1,9 +1,10 @@
-//! A turn has one and only one submission. A lost SSE response and an attach
-//! to an active session both continue via the same read-only result endpoint.
+//! A turn has one submission. Only a negotiated, complete handoff receipt
+//! authorizes a resume. Loss and attachment use the read-only result endpoint.
 use super::*;
 use jcode_core::provider_block::ProviderBlock;
 use jcode_sdk::api::TurnStopReason;
 use std::collections::{HashMap, HashSet};
+use uuid::Uuid;
 
 const UNCERTAIN: &str = "Cloud turn outcome unknown. Check the transcript before resending.";
 // Allow for the gateway's 15s comment heartbeat plus delivery jitter. The
@@ -31,6 +32,8 @@ struct Progress {
     input_tokens: Option<u64>,
     output_tokens: Option<u64>,
     seq: Option<serde_json::Value>,
+    #[serde(default, deserialize_with = "runtime::status")]
+    runtime: Option<String>,
     #[serde(default, deserialize_with = "crate::environments::snapshot")]
     execution_environments: Option<Vec<crate::ExecutionEnvironment>>,
     #[serde(default, rename = "execution_machine", deserialize_with = "sandbox_update")]
@@ -108,6 +111,32 @@ enum Finish {
     Interrupted,
 }
 
+enum Leg {
+    Finished(Finish),
+    Handoff(Uuid),
+    Uncertain,
+}
+
+pub(super) struct HandoffRequest {
+    grant: HeaderValue,
+    auth: HeaderValue,
+    capabilities: String,
+    body: Arc<Vec<u8>>,
+}
+
+fn plain_message(request: &ApiRequest) -> bool {
+    matches!(request, ApiRequest::SendMessage { content, images, system_reminder: None, no_reply: false, .. }
+        if !content.trim_start().starts_with("<transcription>") && images.iter().all(|(mime, _)|
+            matches!(mime.as_str(), "image/jpeg" | "image/png" | "image/webp" | "image/gif")))
+}
+
+// This is a single-purpose receipt, never a field in a reply or a URL.
+fn handoff_receipt(body: &str) -> Option<Uuid> {
+    let token = body.strip_prefix("{\"mobile_handoff\":\"")?.strip_suffix("\"}")?;
+    let id = Uuid::parse_str(token).ok()?;
+    (id.to_string() == token).then_some(id)
+}
+
 struct Stream<'a> {
     link: &'a Arc<Link>,
     turn: &'a Arc<Turn>,
@@ -120,6 +149,7 @@ struct Stream<'a> {
 struct Display {
     seen: usize,
     seq: Option<u64>,
+    runtime: Option<String>,
     sandbox_active: bool,
     legacy: String,
     event_text_len: usize,
@@ -174,6 +204,34 @@ impl Stream<'_> {
     }
 
     fn submit(&mut self, request: ApiRequest) -> Result<Option<Finish>> {
+        let mut response = self.start(request)?;
+        let mut used = HashSet::new();
+        while let Some(http) = response {
+            let leg = self.read_leg(http);
+            // Release the frozen prompt and credentials on every exit, including
+            // errors and the switch to read-only recovery. Never borrow a newer turn's.
+            let request = self.current(|s| Ok(s.handoff.take()))?;
+            match leg? {
+                Leg::Finished(finish) => return Ok(Some(finish)),
+                Leg::Uncertain => break,
+                Leg::Handoff(id) => {
+                    let Some(request) = request else { break };
+                    if self.turn.cancelled.load(Ordering::Acquire) || !used.insert(id) { break; }
+                    // A new leg numbers its own events. The visible draft, tool
+                    // state and submission acceptance still belong to this turn.
+                    self.display.seen = 0;
+                    self.display.seq = None;
+                    self.display.legacy.clear();
+                    self.display.event_text_len = 0;
+                    self.runtime_detail(None)?;
+                    response = self.send_handoff(request, Some(id))?;
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn start(&self, request: ApiRequest) -> Result<Option<Response>> {
         let gateway = &self.link.gateway;
         let grant = self.link.grant(true)?;
         // Don't hold the SDK link lock while consulting the current login.
@@ -186,13 +244,56 @@ impl Stream<'_> {
         } else {
             "turns.v1,turns.recovery.v1"
         };
-        let post = gateway
-            .agent
-            .post(gateway.url("/v1/mobile/turn"))
+        if github.is_none() && self.link.capabilities.handoff && plain_message(&request) {
+            // Match ureq's send_json encoding, but serialize only once even
+            // across multiple handoffs. Never retain a GitHub envelope.
+            let body = serde_json::to_vec_pretty(&request).map_err(|_| fatal(INVALID))?;
+            drop(request);
+            let frozen = HandoffRequest {
+                grant, auth, capabilities: format!("{capabilities},{HANDOFF}"), body: Arc::new(body),
+            };
+            return self.send_handoff(frozen, None);
+        }
+        let post = self.post("/v1/mobile/turn", grant, auth);
+        let response = match github {
+            Some(login) => send_linked_turn(post, capabilities, login, request),
+            None => post.header("X-Jcode-Capabilities", capabilities).send_json(request),
+        };
+        Ok(response.ok())
+    }
+
+    fn send_handoff(&self, request: HandoffRequest, receipt: Option<Uuid>) -> Result<Option<Response>> {
+        let path = if receipt.is_some() { "/v1/mobile/resume" } else { "/v1/mobile/turn" };
+        let mut post = self.post(path, request.grant.clone(), request.auth.clone())
+            .header("X-Jcode-Capabilities", request.capabilities.as_str())
+            .header("X-Jcode-Handoff", "v1")
+            .header("Content-Type", "application/json; charset=utf-8");
+        if let Some(id) = receipt {
+            post = post.header("X-Jcode-Resume", sensitive(&id.to_string(), "")?);
+        }
+        // Park the frozen headers on the link *before* blocking on HTTP. A
+        // concurrent Stop can drop them and late headers cannot restore them.
+        let body = request.body.clone();
+        let ready = self.current(|s| {
+            if self.turn.cancelled.load(Ordering::Acquire) { return Ok(false); }
+            s.handoff = Some(request);
+            Ok(true)
+        })?;
+        if !ready { return Ok(None); }
+        match post.send(body.as_slice()) {
+            Ok(response) => Ok(Some(response)),
+            Err(_) => self.current(|s| { s.handoff = None; Ok(None) }),
+        }
+    }
+
+    fn post(&self, path: &str, grant: HeaderValue, auth: HeaderValue) -> ureq::RequestBuilder<ureq::typestate::WithBody> {
+        let gateway = &self.link.gateway;
+        gateway.agent.post(gateway.url(path))
             .header(GRANT, grant)
             .header("Authorization", auth)
             .header("X-Jcode-Turn-Id", self.turn.id.as_str())
             .header("X-Jcode-Stream-Turn", "1")
+            .header("X-Jcode-Connection-Protocol", "2")
             // There is no overall time limit on a turn. The gateway sends a
             // comment heartbeat every 15s while a tool is running.
             .config()
@@ -202,19 +303,17 @@ impl Stream<'_> {
             .timeout_send_body(Some(Duration::from_secs(90)))
             .timeout_per_read(Some(Duration::from_secs(45)))
             .timeout_per_write(Some(Duration::from_secs(30)))
-            .build();
-        let response = match github {
-            Some(login) => send_linked_turn(post, capabilities, login, request),
-            None => post.header("X-Jcode-Capabilities", capabilities).send_json(request),
-        };
-        let Ok(response) = response else { return Ok(None) };
+            .build()
+    }
+
+    fn read_leg(&mut self, response: Response) -> Result<Leg> {
         let status = response.status().as_u16();
         if status != 200 {
             if let Some(error) = http_rejection(response) {
                 return Err(error);
             }
             if status >= 500 {
-                return Ok(None);
+                return Ok(Leg::Uncertain);
             }
             return Err(turn_error(status));
         }
@@ -224,34 +323,47 @@ impl Stream<'_> {
             .and_then(|h| h.to_str().ok())
             .is_some_and(|value| value.split(';').next() == Some("text/event-stream"))
         {
-            return Ok(None);
+            return Ok(Leg::Uncertain);
         }
         self.turn.received(SSE_SILENCE);
         self.accept_submission()?;
         let mut reader = BufReader::new(response.into_body().into_reader());
         let mut line = Vec::new();
+        let mut at_boundary = true;
+        let mut pending = None;
         loop {
             self.current(|_| Ok(()))?;
             line.clear();
             if !matches!(reader.by_ref().take(LIMIT + 1).read_until(b'\n', &mut line), Ok(n) if n > 0 && n as u64 <= LIMIT)
                 || !line.ends_with(b"\n")
             {
-                return Ok(None);
+                return Ok(Leg::Uncertain);
             }
             // Comment heartbeats count even when there is no SDK event to show.
             self.turn.received(SSE_SILENCE);
+            let blank = matches!(line.as_slice(), b"\n" | b"\r\n");
+            if let Some(id) = pending {
+                // A complete data line alone isn't a complete SSE event. A
+                // second field, truncation or EOF cannot authorize a POST.
+                return Ok(if blank { Leg::Handoff(id) } else { Leg::Uncertain });
+            }
+            let first = std::mem::replace(&mut at_boundary, blank);
             let Some(data) = line.strip_prefix(b"data:") else { continue };
             match serde_json::from_slice::<Frame>(data) {
                 Ok(Frame::Progress(p)) => self.progress(p, false)?,
                 Ok(Frame::End { status, body }) => {
                     if status == "200 OK" {
-                        let Ok(reply) = serde_json::from_str(&body) else { return Ok(None) };
-                        return self.complete(reply, false).map(Some);
+                        if first && let Some(id) = handoff_receipt(&body) {
+                            pending = Some(id);
+                            continue;
+                        }
+                        let Ok(reply) = serde_json::from_str(&body) else { return Ok(Leg::Uncertain) };
+                        return self.complete(reply, false).map(Leg::Finished);
                     }
                     if status == "409 Conflict"
                         && body == "turn execution or persistence failed: turn explicitly cancelled"
                     {
-                        return Ok(Some(Finish::Interrupted));
+                        return Ok(Leg::Finished(Finish::Interrupted));
                     }
                     if let Some(error) = gateway_rejection(&status, &body) {
                         return Err(error);
@@ -259,7 +371,7 @@ impl Stream<'_> {
                     let code = status.split_whitespace().next().and_then(|code| code.parse().ok()).unwrap_or(0);
                     return Err(turn_error(code));
                 }
-                Err(_) => return Ok(None),
+                Err(_) => return Ok(Leg::Uncertain),
             }
         }
     }
@@ -314,6 +426,19 @@ impl Stream<'_> {
         self.push(ApiEvent::TextDelta { session_id: self.turn.session.clone(), message_id: None, text })
     }
 
+    fn runtime_detail(&mut self, detail: Option<String>) -> Result<()> {
+        if self.display.runtime != detail {
+            self.push(ApiEvent::RuntimeCommandResult {
+                session_id: self.turn.session.clone(),
+                command: RuntimeCommand::Info,
+                message: Default::default(),
+                data: serde_json::json!({(RUNTIME_DETAIL): detail}),
+            })?;
+            self.display.runtime = detail;
+        }
+        Ok(())
+    }
+
     fn update_display(&mut self, progress: &mut Progress) -> Result<()> {
         // A stale or invalid sequence must not rewind replaceable display
         // state, but cannot discard this frame's independent events or usage.
@@ -323,6 +448,9 @@ impl Stream<'_> {
             self.display.seq = Some(seq);
         }
         self.current(|s| Ok(s.observe(std::mem::take(&mut progress.receipt))))?;
+        if let Some(detail) = progress.runtime.take() {
+            self.runtime_detail(Some(detail))?;
+        }
         // The whole list (even []) supersedes a legacy selection. Old servers
         // still emit only execution_machine, and only during an active turn.
         if let Some(rows) = progress.execution_environments.take() {
@@ -604,6 +732,7 @@ fn turn_error(status: u16) -> Error {
         402 | 429 => "Cloud usage limit reached. Check usage before sending again.",
         409 => "Cloud turn conflict. Check the transcript before resending.",
         413 => "Cloud message or attachment is too large.",
+        426 => "Update Jcode Mobile through your app store or TestFlight, then reconnect. Check the transcript before resending.",
         _ => "Cloud turn failed. Check the transcript before resending.",
     })
 }

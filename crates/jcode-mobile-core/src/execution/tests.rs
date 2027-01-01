@@ -13,6 +13,7 @@ use std::thread::{self, JoinHandle};
 mod environments;
 mod fork;
 mod github;
+mod handoff;
 mod health;
 mod serving;
 mod turn_start;
@@ -65,6 +66,7 @@ struct Http {
     path: String,
     headers: HashMap<String, String>,
     body: Value,
+    bytes: Vec<u8>,
 }
 
 fn fixture(script: impl FnOnce(Server) + Send + 'static) -> (u16, JoinHandle<()>) {
@@ -80,6 +82,10 @@ impl Server {
     }
 
     fn next_request(&self, linked: bool) -> Http {
+        self.read_request(linked, false)
+    }
+
+    fn read_request(&self, linked: bool, handoff: bool) -> Http {
         let deadline = Instant::now() + WAIT;
         let mut socket = loop {
             if let Ok((socket, _)) = self.0.accept() {
@@ -119,7 +125,11 @@ impl Server {
         }
         let body_text = body.to_string();
         assert!(!body_text.contains(GITHUB_SECRET));
-        assert_eq!(headers.contains_key("x-jcode-capabilities"), path == "/v1/mobile/turn");
+        let streaming = matches!(path.as_str(), "/v1/mobile/turn" | "/v1/mobile/resume");
+        assert_eq!(headers.contains_key("x-jcode-capabilities"), streaming);
+        assert_eq!(headers.get("x-jcode-connection-protocol").map(String::as_str), streaming.then_some("2"));
+        assert_eq!(headers.get("x-jcode-handoff").map(String::as_str), handoff.then_some("v1"));
+        assert_eq!(headers.contains_key("x-jcode-resume"), path == "/v1/mobile/resume");
         let get = matches!(path.as_str(), "/health" | "/v1/cloud/execution") || path.ends_with("/result");
         assert_eq!(method, if get { "GET" } else { "POST" });
         assert_eq!(headers.get("x-jcode-execution-environments").map(String::as_str),
@@ -132,17 +142,17 @@ impl Server {
         let grant = headers.get("x-jcode-tenant-grant");
         match path.as_str() {
             "/health" | "/v1/auth/exchange" | "/v1/cloud/execution" => assert!(grant.is_none()),
-            "/v1/mobile/cloud" | "/v1/mobile/turn" => assert!(grant.is_some()),
+            "/v1/mobile/cloud" | "/v1/mobile/turn" | "/v1/mobile/resume" => assert!(grant.is_some()),
             p if p.starts_with(&format!("/v1/sessions/{SID}/turns/")) => assert!(grant.is_some()),
             _ => panic!("unplanned gateway route"),
         }
-        if path == "/v1/mobile/turn" {
+        if streaming {
             assert_eq!(headers["authorization"], format!("Bearer {TOKEN}"));
             assert_eq!(headers["x-jcode-stream-turn"], "1");
             let caps = if body["content"] == "preview loopback" {
                 "turns.v1,turns.recovery.v1,inline_html.v1"
             } else { "turns.v1,turns.recovery.v1" };
-            let suffix = if linked { ",sandbox.github.v1" } else { "" };
+            let suffix = if linked { ",sandbox.github.v1" } else if handoff { ",handoff.mobile.v1" } else { "" };
             assert_eq!(headers["x-jcode-capabilities"], format!("{caps}{suffix}"));
             assert_eq!(headers.contains_key("cache-control"), linked);
             assert_eq!(uuid::Uuid::parse_str(&headers["x-jcode-turn-id"]).unwrap().get_version_num(), 4);
@@ -153,7 +163,7 @@ impl Server {
         } else {
             assert!(!headers.contains_key("authorization"));
         }
-        Http { socket, path, headers, body }
+        Http { socket, path, headers, body, bytes }
     }
 
     fn expect(&self, path: &str) -> Http {
