@@ -13,6 +13,7 @@ mod citations;
 pub use citations::assistant_display_text;
 mod echo;
 mod files;
+mod cloud_activity;
 mod picker;
 pub use picker::PickerIdentity;
 mod rejected;

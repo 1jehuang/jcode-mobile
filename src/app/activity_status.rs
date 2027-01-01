@@ -130,7 +130,16 @@ impl MobileApp {
                 false,
             );
         }
-        let line = self.activity_line(tab, session, activity, sidebar::now_ms());
+        let mut line = self.activity_line(tab, session, activity, sidebar::now_ms());
+        let mut spoken = None;
+        if let Some((phase, summary)) = session.cloud_activity(&line.phase)
+            && let Some(detail) = line.fields.last_mut()
+            && session.status_detail.as_ref() == Some(detail)
+        {
+            spoken = Some(format!("{} {} · {detail}", line.phase, line.time.as_deref().unwrap_or_default()));
+            line.phase = phase.into();
+            *detail = summary;
+        }
         let timed = line.time.is_some();
         // Give the phase and time first claim on one line. Truncate the long
         // tail independently so neither a tool intent nor Dynamic Type reflows
@@ -149,6 +158,8 @@ impl MobileApp {
             ))
             .child(
                 div()
+                    .id(("activity-text", tab))
+                    .when_some(spoken, |d, label| d.role(gpui::Role::Label).aria_label(label))
                     .flex_1()
                     .min_w_0()
                     .flex()
